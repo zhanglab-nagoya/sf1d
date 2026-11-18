@@ -7,6 +7,12 @@ dependencies:
   - scipy
   - pandas
   - pyyaml
+  # MBAR reweighting of the umbrella-sampling PMF scan's biased windows
+  # (scripts/compute_pmf_chis.py) -- available on conda-forge directly,
+  # no pip needed. Confirm this resolves live when the env is first
+  # built; fall back to a pip entry here if conda-forge's build is ever
+  # stale/broken for this python version.
+  - pymbar
 # sf1d itself (needed by scripts/sf1d_predict.py) is not pinned here, since
 # a relative editable install path in this env spec is fragile under
 # snakemake --use-conda. Run `pip install -e ../../..` into this env once

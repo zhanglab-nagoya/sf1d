@@ -1,0 +1,225 @@
+"""Step 2 chis stage 6b: umbrella-sampling PMF fallback for chis_A/chis_B
+(forcefield/chi_chis_from_md.md step 2's "cross-check" bullet), per
+species -- see config.yaml's slab.pmf_* block and the "Umbrella-sampling
+PMF fallback for chis_A / chis_B" plan for the full design/rationale.
+
+    chis_x = dG_ads(x)/kT - ln(phi_contact_hexadecane / phi_bulk_hexadecane)
+
+dG_ads(x)/kT comes from MBAR-reweighting the Colvars harmonic-umbrella
+scan (rules/step2_pmf.smk's lmp_pmf_scan, one species' fragment only --
+see config.yaml's slab.pmf_* comment for why the fragment alone needs
+this and hexadecane doesn't). The hexadecane term is recomputed HERE,
+independently, from that SAME species' own ordinary unbiased production
+output (results/slab/{species}/hexadecane_density.profile) -- not read
+from results/chis_diagnostics.yaml, deliberately: that file is produced
+by compute_chis's single rule bundling BOTH species via expand(), so
+depending on it here would make this (per-species, meant to run before
+the other species' own production is even done -- see the plan's
+"Practical note on sequencing") block on BOTH species' production
+finishing. Re-deriving the hexadecane term from this species' own
+profile (same classify_bins/discard_fraction logic as compute_chis.py,
+imported from chis_geometry.py) keeps this script's dependencies scoped
+to exactly this species, at the cost of a little duplicated arithmetic
+(not duplicated logic -- the shared helpers live in chis_geometry.py).
+
+Run as a snakemake `script:` -- `snakemake` is injected (input/output/params).
+"""
+
+import numpy as np
+import yaml
+import pymbar
+
+from chis_geometry import read_data_header_and_substrate_z, classify_bins, parse_density_profile
+
+
+def hexadecane_contact_bulk_ratio(hexadecane_path, coords, contact_mask, bulk_mask, discard_fraction):
+    """Same windowed-average + discard-fraction treatment compute_chis.py's
+    compute_species_chis() uses for hexadecane -- hexadecane has hundreds
+    of molecules per box, so (unlike the fragment) this is already
+    well-sampled by the ordinary unbiased production run; no PMF needed
+    for this term."""
+    ts, hex_coords, hex_dens = parse_density_profile(hexadecane_path)
+    if not np.array_equal(coords, hex_coords):
+        raise ValueError("hexadecane_density.profile's bins don't match the box geometry's coords")
+    n_windows = len(ts)
+    n_discard = int(round(discard_fraction * n_windows))
+    hex_dens = hex_dens[n_discard:]
+    hex_contact = hex_dens[:, contact_mask].mean(axis=1).mean()
+    hex_bulk = hex_dens[:, bulk_mask].mean(axis=1).mean()
+    return float(hex_contact), float(hex_bulk)
+
+
+def parse_colvars_traj(traj_path):
+    """Colvars' plain-text trajectory output (`colvarsTrajFrequency` in
+    lmp/pmf_colvars.inp.template): a `#`-commented header naming each
+    column, then one row per logged step. Returns (steps, columns dict).
+
+    NOT YET CONFIRMED LIVE: the exact column name Colvars uses for
+    `outputCenters on` on a `harmonic` bias (the restraint center active
+    at each step) -- the refman documents `outputCenters` as a keyword
+    but not its exact trajectory column header. This parser is written
+    defensively: it reports every column name it actually finds if the
+    expected ones ("z_frag" for the colvar value, something containing
+    "z_frag" and differing from it for the center) aren't present, so the
+    first real run immediately reveals the right name to hardcode here
+    rather than silently misparsing."""
+    with open(traj_path) as fh:
+        lines = fh.readlines()
+    header = None
+    rows = []
+    for line in lines:
+        if line.startswith("#"):
+            header = line.lstrip("#").split()
+            continue
+        if not line.strip():
+            continue
+        rows.append(line.split())
+    if header is None:
+        raise ValueError(f"{traj_path}: no header line found")
+    data = np.array(rows, dtype=float)
+    columns = {name: data[:, i] for i, name in enumerate(header)}
+
+    if "step" not in columns:
+        raise ValueError(f"{traj_path}: expected a 'step' column, got {header}")
+    if "z_frag" not in columns:
+        raise ValueError(f"{traj_path}: expected a 'z_frag' column (the colvar value), got {header}")
+
+    center_candidates = [
+        name for name in header
+        if name != "z_frag" and "z_frag" in name
+    ]
+    if len(center_candidates) != 1:
+        raise ValueError(
+            f"{traj_path}: expected exactly one restraint-center column alongside "
+            f"'z_frag' (from `outputCenters on`), found candidates {center_candidates} "
+            f"in header {header} -- confirm the real column name against a live run "
+            "and hardcode it here."
+        )
+    return columns["step"], columns["z_frag"], columns[center_candidates[0]]
+
+
+def mbar_reweight_density(z_values, centers, spring_k_kcal_per_mol_A2, temperature_K, bin_edges):
+    """MBAR over the harmonic-umbrella windows (grouped by distinct
+    `centers` values, Colvars' targetNumStages already enumerates these
+    as the trajectory's own recorded restraint center -- see
+    parse_colvars_traj), via pymbar's `FES` (free-energy-surface) class.
+    Returns p(z) normalized over bin_edges (a probability density,
+    integrates to 1 over the full scanned range).
+
+    NOT YET CONFIRMED LIVE: this targets pymbar 4.x's `FES` API
+    (`generate_fes`/`get_fes`, histogram estimator) -- envs/analysis.yaml
+    pins pymbar from conda-forge without a version floor, so confirm this
+    API still matches whatever version actually resolves (pymbar 3.x's
+    PMF class has a similar but not identical interface) as part of the
+    plan's pilot-scan verification step, before trusting the full scan.
+    """
+    kB_kcal_per_mol_K = 0.0019872041
+    kT = kB_kcal_per_mol_K * temperature_K
+
+    unique_centers = np.unique(centers)
+    n_windows = len(unique_centers)
+    window_z = [z_values[centers == c] for c in unique_centers]
+    n_k = np.array([len(w) for w in window_z])
+    all_z = np.concatenate(window_z)
+    sample_window = np.repeat(np.arange(n_windows), n_k)
+
+    # u_kn[i, n]: reduced potential of window i's harmonic bias,
+    # evaluated on every sample n pooled across all windows (MBAR's
+    # standard input shape) -- recovered analytically from the known
+    # spring constant/center, no extra Colvars output needed for this.
+    u_kn = np.zeros((n_windows, len(all_z)))
+    for i, c in enumerate(unique_centers):
+        u_kn[i, :] = 0.5 * spring_k_kcal_per_mol_A2 * (all_z - c) ** 2 / kT
+    # u_n: the bias each sample was actually generated under (its own
+    # window's row of u_kn) -- what FES.generate_fes needs to know which
+    # energy to subtract per sample.
+    u_n = u_kn[sample_window, np.arange(len(all_z))]
+
+    fes = pymbar.FES(u_kn, n_k, verbose=False)
+    fes.generate_fes(u_n, all_z, fes_type="histogram", histogram_parameters={"bin_edges": bin_edges})
+
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    result = fes.get_fes(bin_centers, reference_point="from-lowest", uncertainty_method=None)
+    f_i = np.asarray(result["f_i"])  # dimensionless (kT) free energy per bin, NaN where unsampled
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        p = np.exp(-f_i)
+    p = np.nan_to_num(p, nan=0.0)
+    total = p.sum()
+    if total <= 0:
+        raise ValueError("mbar_reweight_density: reweighted density is all zero/NaN -- check window overlap")
+    return p / total
+
+
+def main():
+    params = snakemake.params
+    species = snakemake.wildcards.species
+
+    with open(snakemake.input.segment_volume) as fh:
+        seg_vol = yaml.safe_load(fh)
+
+    lz, sub_zmin, sub_zmax = read_data_header_and_substrate_z(
+        snakemake.input.box_data, params.n_sub_types
+    )
+    a_angstrom = seg_vol["a3_nm3"] ** (1.0 / 3.0) * 10.0
+    contact_width = params.contact_width_a * a_angstrom
+    bulk_margin = params.bulk_margin_a * a_angstrom
+
+    steps, z_frag, centers = parse_colvars_traj(snakemake.input.traj)
+
+    # Fine bins spanning the scanned range, for the MBAR-reweighted
+    # density -- NOT the same bins as compute_chis.py's 1 A density
+    # profile (that's an independent, coarser discretization choice; the
+    # contact/bulk REGION definitions below are shared, the bin width
+    # used to resolve the PMF within those regions doesn't need to be).
+    bin_edges = np.arange(z_frag.min(), z_frag.max() + 0.5, 0.5)
+
+    density = mbar_reweight_density(
+        z_frag, centers, params.spring_k, params.temperature_K, bin_edges
+    )
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+
+    upper_contact, lower_contact, bulk = classify_bins(
+        bin_centers, lz, sub_zmin, sub_zmax, contact_width, bulk_margin
+    )
+    contact_mask = upper_contact | lower_contact
+    if not contact_mask.any() or not bulk.any():
+        raise ValueError(
+            f"{species}: PMF scan's range doesn't reach both a contact bin and a bulk "
+            "bin -- widen slab.pmf_bulk_target_s_fraction or check the scan's z0_start/z0_end"
+        )
+
+    phi_contact_frag = float(density[contact_mask].mean())
+    phi_bulk_frag = float(density[bulk].mean())
+    dG_ads_over_kT = -float(np.log(phi_contact_frag / phi_bulk_frag))
+
+    hex_contact, hex_bulk = hexadecane_contact_bulk_ratio(
+        snakemake.input.hexadecane_density, bin_centers, contact_mask, bulk,
+        params.chis_discard_fraction,
+    )
+    chis_x = dG_ads_over_kT - float(np.log(hex_contact / hex_bulk))
+
+    with open(snakemake.output.chis, "w") as fh:
+        yaml.safe_dump({"chis_x_pmf": chis_x}, fh, sort_keys=False)
+    with open(snakemake.output.diagnostics, "w") as fh:
+        yaml.safe_dump(
+            {
+                "species": species,
+                "substrate_zmin_A": sub_zmin,
+                "substrate_zmax_A": sub_zmax,
+                "box_lz_A": lz,
+                "n_windows": int(len(np.unique(centers))),
+                "phi_contact_fragment_pmf": phi_contact_frag,
+                "phi_bulk_fragment_pmf": phi_bulk_frag,
+                "dG_ads_over_kT": dG_ads_over_kT,
+                "phi_contact_hexadecane": hex_contact,
+                "phi_bulk_hexadecane": hex_bulk,
+                "chis_x_pmf": chis_x,
+            },
+            fh,
+            sort_keys=False,
+        )
+
+
+if __name__ == "__main__":
+    main()

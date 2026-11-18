@@ -1,0 +1,37 @@
+# Umbrella-sampling PMF scan along the fragment's own absolute z, via
+# LAMMPS's Colvars package -- see config.yaml's slab.pmf_* block,
+# lmp/pmf_colvars.inp.template, and the "Umbrella-sampling PMF fallback
+# for chis_A / chis_B" plan for the full design/rationale. Reads
+# relaxed.data (same starting point lmp_production reads, see
+# rules/step2_equilibrate.smk) -- this route doesn't need production.lmp
+# to have run at all.
+#
+# `fix colvars`'s own group-ID argument is ignored (confirmed against
+# the LAMMPS fix_colvars doc -- atom selection happens entirely inside
+# the Colvars config file via atomNumbersRange), so `all` below is just
+# the refman's own convention, not a real atom-group restriction.
+#
+# Thermostatting is unchanged from nvt.lmp.template's has_fragment=True
+# branch (fragment + hexadecane NVT, substrate left as in
+# _common_setup.lmp.template) -- the Colvars harmonic bias adds a
+# restraining force on top of ordinary dynamics, it doesn't replace the
+# thermostat.
+{% include "_common_setup.lmp.template" %}
+
+compute fragtemp fragment temp
+thermo 1000
+thermo_style custom step c_fragtemp c_mobtemp pe ebond eangle edihed evdwl ecoul elong
+
+fix frag_nvt fragment nvt temp {{ params.temperature_K }} {{ params.temperature_K }} 100.0
+fix hex_nvt hexadecane nvt temp {{ params.temperature_K }} {{ params.temperature_K }} 100.0
+
+fix Colvars all colvars {{ params.colvars_config }} output {{ params.output_prefix }}
+
+run {{ params.total_steps }}
+
+unfix Colvars
+unfix hex_nvt
+unfix frag_nvt
+
+write_data {{ params.write_prefix }}.data
+write_restart {{ params.write_prefix }}.restart

@@ -366,6 +366,48 @@ slab:
   # (forcefield/chi_chis_from_md.md step 2).
   chis_convergence_tol: 0.15
 
+  # Umbrella-sampling PMF fallback (rules/step2_pmf.smk,
+  # scripts/compute_pmf_chis.py), for a species whose direct-density
+  # chis_x above comes out undefined because the single fragment never
+  # revisits one of the two regions in a feasible production_ns-length
+  # run (confirmed live 2026-11-18 for MMA: phi_bulk_fragment == 0.0
+  # exactly across all 200 production windows -- it adsorbs within the
+  # first ~50 ps and never desorbs). Built on LAMMPS's Colvars package
+  # (`fix colvars`, confirmed available in RCCS's lammps/2025-Jul22-u3
+  # system module): one harmonic restraint on the fragment's own
+  # absolute z (Colvars `distanceZ` vs. a fixed `dummyAtom`, NOT the
+  # substrate group -- the substrate is only force-frozen during the
+  # minimize stages, not during NVT/production, so a dummyAtom reference
+  # avoids any dependence on that), stepped through pmf_n_windows
+  # discrete stages (Colvars `targetNumStages`/`targetNumSteps`) in one
+  # continuous run, reweighted with MBAR (envs/analysis.yaml's pymbar).
+  # Values below are starting guesses, NOT yet confirmed empirically --
+  # see the plan's Verification section: run a short pilot scan first
+  # (few windows, short pmf_steps_per_window) and check adjacent windows'
+  # sampled z-histograms actually overlap before committing to the full
+  # scan's cost, the same pattern already used for production_ns/
+  # flow2-ai throughput.
+  pmf_n_windows: 20
+  # Harmonic force constant on the fragment's COM z (kcal/mol/A^2).
+  # Stiff enough to keep each window's sampling localized near its own
+  # target (roughly: equipartition half-width ~ sqrt(kT/k) should be
+  # well under the window spacing), soft enough that adjacent windows'
+  # distributions still overlap for MBAR.
+  pmf_spring_k_kcal_per_mol_A2: 2.0
+  # Steps per window (same merge_nvt_timestep_fs timestep as every other
+  # stage here, 0.5 fs) -- includes both the window's own
+  # re-equilibration to its new target AND its production/sampling
+  # portion; this route doesn't split those into separate stages the way
+  # merge_nvt_ps/production_ns do, since each window is short and cheap
+  # relative to the 20 ns direct-density production run.
+  pmf_steps_per_window: 100000
+  # Raw (unaveraged) z-COM sample interval for Colvars'
+  # colvarsTrajFrequency, in steps -- MBAR needs the actual time series,
+  # not a block average (unlike density_chunk_n{every,repeat,freq}
+  # above, which deliberately IS block-averaged for the direct-density
+  # method).
+  pmf_sample_every_steps: 50
+
   # Deliberately much smaller than the nanogap repo's production slab
   # (16.0 x 15.5 x 5.0 nm, 126720 atoms, sized for a confined single-polymer
   # shear simulation with a ~168 A solvent column) -- step 2 only needs a

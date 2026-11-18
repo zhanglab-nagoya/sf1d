@@ -232,6 +232,65 @@ def insert_molid_info(inserted_data_path):
     return hex_max_molid, frag_lo, frag_hi
 
 
+def fragment_atom_id_range(inserted_data_path):
+    """Fragment's own [atom_id_lo, atom_id_hi] in inserted.data (and
+    unchanged thereafter in minimized/relaxed.data -- these later NVT
+    stages never resort or renumber atoms). Needed by the PMF/Colvars
+    scan (rules/step2_pmf.smk) to select the fragment via Colvars'
+    `atomNumbersRange`, which takes atom IDs, not molecule IDs.
+    insert_fragment.py appends the fragment's atoms last with fresh,
+    consecutive IDs, so this is just the min/max atom ID among rows
+    whose molid is in insert_molid_info()'s [frag_lo, frag_hi]."""
+    _, frag_lo, frag_hi = insert_molid_info(inserted_data_path)
+    atom_ids = []
+    in_atoms = False
+    with open(inserted_data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                in_atoms = True
+                continue
+            if in_atoms:
+                fields = stripped.split()
+                if not fields:
+                    continue
+                if not fields[0].isdigit():
+                    break
+                if frag_lo <= int(fields[1]) <= frag_hi:
+                    atom_ids.append(int(fields[0]))
+    if not atom_ids:
+        raise ValueError(f"no fragment atoms (molid {frag_lo}:{frag_hi}) found in {inserted_data_path}")
+    return min(atom_ids), max(atom_ids)
+
+
+def fragment_com_z(data_path, frag_lo, frag_hi):
+    """Unweighted mean z (A) of the fragment's own atoms in data_path --
+    only used as the PMF/Colvars scan's starting restraint center
+    (rules/step2_pmf.smk), so an unweighted (not mass-weighted) mean is
+    fine: it just needs to land near the fragment's actual current
+    position, close enough that the first window's own re-equilibration
+    (config.yaml's slab.pmf_steps_per_window) can settle the rest."""
+    zs = []
+    in_atoms = False
+    with open(data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                in_atoms = True
+                continue
+            if in_atoms:
+                fields = stripped.split()
+                if not fields:
+                    continue
+                if not fields[0].isdigit():
+                    break
+                if frag_lo <= int(fields[1]) <= frag_hi:
+                    zs.append(float(fields[6]))
+    if not zs:
+        raise ValueError(f"no fragment atoms (molid {frag_lo}:{frag_hi}) found in {data_path}")
+    return sum(zs) / len(zs)
+
+
 def inserted_data_path(species):
     return f"{SLAB_RES}/{species}/inserted.data"
 
