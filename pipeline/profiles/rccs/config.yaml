@@ -147,3 +147,17 @@ set-resources:
     ncpus: 64
     ompthreads: 64
     time: "96:00:00"
+
+  # Umbrella-sampling PMF scan (rules/step2_pmf.smk's lmp_pmf_scan) --
+  # same system/atom count as lmp_production above, so reusing its
+  # 3.611 ns/day @ 64 threads benchmark directly: config.yaml's
+  # slab.pmf_n_windows * pmf_steps_per_window (20 * 100000 = 2,000,000
+  # steps = 1 ns as of 2026-11-18) -> ~6.65 h, padded to 12 h for
+  # scheduling safety margin (much shorter than lmp_production's own 96 h
+  # since this route is designed to be cheap, see config.yaml's slab.
+  # pmf_* comment).
+  lmp_pmf_scan:
+    nodes: 1
+    ncpus: 64
+    ompthreads: 64
+    time: "12:00:00"
