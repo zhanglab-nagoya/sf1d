@@ -186,7 +186,9 @@ def main():
     if not contact_mask.any() or not bulk.any():
         raise ValueError(
             f"{species}: PMF scan's range doesn't reach both a contact bin and a bulk "
-            "bin -- widen slab.pmf_bulk_target_s_fraction or check the scan's z0_start/z0_end"
+            "bin -- the scan likely didn't run long/stiff enough per window to actually "
+            "reach its targets (check the .colvars.traj's sampled z_frag range against "
+            "its targetCenters), not a z0_start/z0_end placement issue"
         )
 
     phi_contact_frag = float(density[contact_mask].mean())
