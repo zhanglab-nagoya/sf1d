@@ -27,8 +27,15 @@ fix hex_nvt hexadecane nvt temp {{ params.temperature_K }} {{ params.temperature
 
 fix Colvars all colvars {{ params.colvars_config }} output {{ params.output_prefix }}
 
+# Full-system netCDF trajectory (config.yaml's slab.pmf_dump_every_steps)
+# -- for visually inspecting the scan (VMD/OVITO/MDAnalysis all read this
+# directly), independent of the scalar z_frag-only .colvars.traj above.
+dump pmf_nc all netcdf {{ params.dump_every_steps }} {{ params.output_prefix }}.nc id type x y z
+dump_modify pmf_nc sort id
+
 run {{ params.total_steps }}
 
+undump pmf_nc
 unfix Colvars
 unfix hex_nvt
 unfix frag_nvt

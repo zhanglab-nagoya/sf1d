@@ -381,32 +381,66 @@ slab:
   # avoids any dependence on that), stepped through pmf_n_windows
   # discrete stages (Colvars `targetNumStages`/`targetNumSteps`) in one
   # continuous run, reweighted with MBAR (envs/analysis.yaml's pymbar).
-  # Values below are starting guesses, NOT yet confirmed empirically --
-  # see the plan's Verification section: run a short pilot scan first
-  # (few windows, short pmf_steps_per_window) and check adjacent windows'
-  # sampled z-histograms actually overlap before committing to the full
-  # scan's cost, the same pattern already used for production_ns/
+  # First full 20-window/k=2/100000-step scan (MMA, job 2058830.ccpbs1,
+  # 2026-11-19) completed but every one of its 20 windows settled ~5.0-
+  # 5.6 A short of its own target, with essentially no further drift
+  # within a window (first-10%/mid/last-10% of each window's samples
+  # all agree) -- a roughly CONSTANT offset across the whole 37.6-66.4 A
+  # scanned range, not a per-window equilibration-time problem. Force
+  # balance (k*lag ~ dG/dz) implies an effective free-energy gradient of
+  # ~10 kcal/mol/A resisting the pull, fairly uniformly across the whole
+  # bulk-to-contact span -- plausible given Fe2O3's polar/charged surface
+  # and hexadecane's very poor dielectric screening (eps~2), and
+  # consistent with the direct-density method's own finding that the
+  # fragment never spontaneously desorbs. k=2 was simply too soft
+  # against that gradient. Raised to 10 (cuts the predicted lag to
+  # ~1.0 A, comfortable margin over the ~0.4 A the first scan missed its
+  # contact-zone threshold by) and pmf_n_windows raised from 20 to 44 to
+  # keep the window-spacing-to-thermal-width ratio (~2.7 sigma) roughly
+  # where the first scan's own (fine) per-window sampling showed it
+  # already working -- sqrt(kT/k) shrinks from ~0.55 A at k=2 to ~0.24 A
+  # at k=10, so spacing needs to shrink by the same ~sqrt(5) factor to
+  # match. NOT yet confirmed empirically at this new k -- run a short
+  # pilot scan first (few windows, short pmf_steps_per_window) and check
+  # the lag actually drops as predicted before committing to the full
+  # scan's cost again, the same pattern already used for production_ns/
   # flow2-ai throughput.
-  pmf_n_windows: 20
+  pmf_n_windows: 44
   # Harmonic force constant on the fragment's COM z (kcal/mol/A^2).
   # Stiff enough to keep each window's sampling localized near its own
   # target (roughly: equipartition half-width ~ sqrt(kT/k) should be
   # well under the window spacing), soft enough that adjacent windows'
-  # distributions still overlap for MBAR.
-  pmf_spring_k_kcal_per_mol_A2: 2.0
+  # distributions still overlap for MBAR. See pmf_n_windows' comment
+  # above for why this was raised from an initial guess of 2.0 to 10.0.
+  pmf_spring_k_kcal_per_mol_A2: 10.0
   # Steps per window (same merge_nvt_timestep_fs timestep as every other
   # stage here, 0.5 fs) -- includes both the window's own
   # re-equilibration to its new target AND its production/sampling
   # portion; this route doesn't split those into separate stages the way
   # merge_nvt_ps/production_ns do, since each window is short and cheap
-  # relative to the 20 ns direct-density production run.
-  pmf_steps_per_window: 100000
+  # relative to the 20 ns direct-density production run. Halved from an
+  # initial 100000 to 50000 when pmf_n_windows was raised 20->44 (to keep
+  # the full scan's total step count, and so its RCCS walltime, roughly
+  # unchanged) -- safe to shrink given the first scan's own per-window
+  # data showed no visible within-window relaxation ramp even at the
+  # softer k=2 spring (already flat from early in each window), and a
+  # stiffer spring only relaxes faster, not slower.
+  pmf_steps_per_window: 50000
   # Raw (unaveraged) z-COM sample interval for Colvars'
   # colvarsTrajFrequency, in steps -- MBAR needs the actual time series,
   # not a block average (unlike density_chunk_n{every,repeat,freq}
   # above, which deliberately IS block-averaged for the direct-density
   # method).
   pmf_sample_every_steps: 50
+  # Full-system (all atoms, not just the fragment) netCDF trajectory dump
+  # interval, in steps -- for visually inspecting the scan (VMD/OVITO/
+  # MDAnalysis), e.g. to check the solvent's own behavior around the
+  # fragment as it's pulled, not just its scalar z-COM. Much coarser than
+  # pmf_sample_every_steps on purpose: dumping all ~23k atoms every 50
+  # steps over a 2.2M-step scan would be tens of GB; this keeps file size
+  # reasonable (~1000-2000 frames per scan) while still resolving motion
+  # well above the 100 fs/frame needed to see individual-molecule motion.
+  pmf_dump_every_steps: 1000
 
   # Deliberately much smaller than the nanogap repo's production slab
   # (16.0 x 15.5 x 5.0 nm, 126720 atoms, sized for a confined single-polymer

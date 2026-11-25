@@ -134,6 +134,7 @@ rule render_pmf_scan_lmp:
         output_prefix="pmf",
         total_steps=lambda wc: config["slab"]["pmf_steps_per_window"] * config["slab"]["pmf_n_windows"],
         write_prefix="pmf_final",
+        dump_every_steps=config["slab"]["pmf_dump_every_steps"],
     wildcard_constraints:
         species="ST|MMA",
     localrule: True
@@ -151,6 +152,7 @@ rule lmp_pmf_scan:
         traj=f"{SLAB_RES}/{{species}}/pmf.colvars.traj",
         data_out=f"{SLAB_RES}/{{species}}/pmf_final.data",
         restart=f"{SLAB_RES}/{{species}}/pmf_final.restart",
+        nc_traj=f"{SLAB_RES}/{{species}}/pmf.nc",
     params:
         omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
     wildcard_constraints:

@@ -6,8 +6,6 @@ is the whole point of being able to compare them directly (see the
 "Umbrella-sampling PMF fallback for chis_A / chis_B" plan).
 """
 
-import numpy as np
-
 
 def read_data_header_and_substrate_z(data_path, n_sub_types):
     """box (xlo,xhi,ylo,yhi,zlo,zhi) and the substrate's own [zmin,zmax],
@@ -87,7 +85,16 @@ def parse_density_profile(path):
 def classify_bins(coords, lz, sub_zmin, sub_zmax, contact_width, bulk_margin):
     """Returns (upper_contact, lower_contact, bulk) boolean masks over
     coords, per compute_chis.py's module docstring's arc-length
-    parameterization (s = (z - sub_zmax) % Lz)."""
+    parameterization (s = (z - sub_zmax) % Lz).
+
+    numpy is imported locally (not at module level): read_data_header_
+    and_substrate_z above is imported directly by rules/step2_pmf.smk at
+    Snakefile-parse time (to compute PMF scan window bounds), which runs
+    under the plain `snakemake` conda env -- no numpy there. Only
+    classify_bins/parse_density_profile, used from the `analysis` conda
+    env's scripts (compute_chis.py, compute_pmf_chis.py), need it."""
+    import numpy as np
+
     in_substrate = (coords >= sub_zmin) & (coords <= sub_zmax)
     s = np.mod(coords - sub_zmax, lz)  # 0 at the upper face, arc_length at the lower
     arc_length = lz - (sub_zmax - sub_zmin)
