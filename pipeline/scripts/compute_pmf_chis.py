@@ -3,7 +3,17 @@
 species -- see config.yaml's slab.pmf_* block and the "Umbrella-sampling
 PMF fallback for chis_A / chis_B" plan for the full design/rationale.
 
-    chis_x = dG_ads(x)/kT - ln(phi_contact_hexadecane / phi_bulk_hexadecane)
+    chis_x = -dG_ads(x)/kT - ln(phi_contact_hexadecane / phi_bulk_hexadecane)
+
+with dG_ads(x)/kT := -ln[phi_contact(x)/phi_bulk(x)] (standard convention,
+negative = favorable). The leading minus on dG_ads(x)/kT is required to
+match compute_chis.py's own, already-validated direct-density formula
+(chis_x = ln[phi_contact,x/phi_bulk,x] - ln[phi_contact,S/phi_bulk,S],
+tested against sf1d's own dilute-limit Langmuir relation
+phi(wall)/phi_bulk ~= exp(chis)) -- an earlier version of this line
+omitted it, which silently flipped the sign of the fragment's
+contribution to chis_x (a strongly, favorably adsorbing fragment would
+have come out with chis_x strongly NEGATIVE instead of POSITIVE).
 
 dG_ads(x)/kT comes from MBAR-reweighting the Colvars harmonic-umbrella
 scan (rules/step2_pmf.smk's lmp_pmf_scan, one species' fragment only --
@@ -32,20 +42,29 @@ import pymbar
 from chis_geometry import read_data_header_and_substrate_z, classify_bins, parse_density_profile
 
 
-def hexadecane_contact_bulk_ratio(hexadecane_path, coords, contact_mask, bulk_mask, discard_fraction):
+def hexadecane_contact_bulk_ratio(hexadecane_path, lz, sub_zmin, sub_zmax, contact_width, bulk_margin, discard_fraction):
     """Same windowed-average + discard-fraction treatment compute_chis.py's
     compute_species_chis() uses for hexadecane -- hexadecane has hundreds
     of molecules per box, so (unlike the fragment) this is already
     well-sampled by the ordinary unbiased production run; no PMF needed
-    for this term."""
+    for this term.
+
+    hexadecane_density.profile's own bins (from the ordinary unbiased
+    production run's `fix ave/chunk`, spanning the whole box at ~1 A
+    resolution) are NOT the same array as the PMF's own fine 0.5 A
+    bin_centers (spanning only the scanned z range, built fresh in
+    main() for MBAR-reweighting the fragment's biased samples) -- these
+    were never meant to coincide, so classify_bins is called here again,
+    directly on hex_coords, instead of reusing a mask built for a
+    different bin array."""
     ts, hex_coords, hex_dens = parse_density_profile(hexadecane_path)
-    if not np.array_equal(coords, hex_coords):
-        raise ValueError("hexadecane_density.profile's bins don't match the box geometry's coords")
+    upper_contact, lower_contact, bulk = classify_bins(hex_coords, lz, sub_zmin, sub_zmax, contact_width, bulk_margin)
+    contact_mask = upper_contact | lower_contact
     n_windows = len(ts)
     n_discard = int(round(discard_fraction * n_windows))
     hex_dens = hex_dens[n_discard:]
     hex_contact = hex_dens[:, contact_mask].mean(axis=1).mean()
-    hex_bulk = hex_dens[:, bulk_mask].mean(axis=1).mean()
+    hex_bulk = hex_dens[:, bulk].mean(axis=1).mean()
     return float(hex_contact), float(hex_bulk)
 
 
@@ -196,10 +215,10 @@ def main():
     dG_ads_over_kT = -float(np.log(phi_contact_frag / phi_bulk_frag))
 
     hex_contact, hex_bulk = hexadecane_contact_bulk_ratio(
-        snakemake.input.hexadecane_density, bin_centers, contact_mask, bulk,
+        snakemake.input.hexadecane_density, lz, sub_zmin, sub_zmax, contact_width, bulk_margin,
         params.chis_discard_fraction,
     )
-    chis_x = dG_ads_over_kT - float(np.log(hex_contact / hex_bulk))
+    chis_x = -dG_ads_over_kT - float(np.log(hex_contact / hex_bulk))
 
     with open(snakemake.output.chis, "w") as fh:
         yaml.safe_dump({"chis_x_pmf": chis_x}, fh, sort_keys=False)
