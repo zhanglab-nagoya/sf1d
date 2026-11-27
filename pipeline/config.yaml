@@ -400,12 +400,29 @@ slab:
   # where the first scan's own (fine) per-window sampling showed it
   # already working -- sqrt(kT/k) shrinks from ~0.55 A at k=2 to ~0.24 A
   # at k=10, so spacing needs to shrink by the same ~sqrt(5) factor to
-  # match. NOT yet confirmed empirically at this new k -- run a short
-  # pilot scan first (few windows, short pmf_steps_per_window) and check
-  # the lag actually drops as predicted before committing to the full
-  # scan's cost again, the same pattern already used for production_ns/
-  # flow2-ai throughput.
-  pmf_n_windows: 44
+  # match. That 44-window/k=10 scan (job 2173095 for ST, job completed
+  # 2026-11-20 for MMA) DID fix the lag as predicted (~1.0-1.2 A, matching
+  # the ~2.7 sigma spacing-to-width ratio above) -- but an MBAR window-
+  # overlap diagnostic (pymbar's compute_overlap()) on both species'
+  # scans found that ratio is still far too coarse for MBAR itself:
+  # eigenvalue-based global overlap ~0.0006-0.0009 (1.0 = perfect
+  # connectivity, 0 = none -- the 44-window chain is essentially
+  # disconnected end to end), mean adjacent-window overlap only
+  # ~0.13-0.17. Proven wrong empirically, not just suspected: re-running
+  # ST (whose chis_A is already known-good from the direct-density
+  # method, -1.826) through this same PMF route gave chis_A_pmf=-52.6,
+  # a ~29x error -- confirming the earlier MMA PMF route's ~500 kT
+  # free-energy magnitude was predominantly an MBAR/window-geometry
+  # artifact, not real adsorption physics, independent of either bug
+  # fixed above. Fix: raise pmf_n_windows again, from 44 to 120, enough
+  # to bring the spacing-to-sigma ratio down to ~1.0 even for MMA's
+  # wider physical scan span (28.76 A, the worse case of the two
+  # species -- ST's span is narrower, so it lands even more comfortably
+  # at ~0.85 sigma at this same window count). NOT yet re-confirmed
+  # empirically at n=120 -- check the same MBAR overlap diagnostic
+  # against a fresh ST scan (cheap: known-good reference value to
+  # compare against) before trusting a fresh, expensive MMA scan.
+  pmf_n_windows: 120
   # Harmonic force constant on the fragment's COM z (kcal/mol/A^2).
   # Stiff enough to keep each window's sampling localized near its own
   # target (roughly: equipartition half-width ~ sqrt(kT/k) should be
@@ -418,20 +435,25 @@ slab:
   # re-equilibration to its new target AND its production/sampling
   # portion; this route doesn't split those into separate stages the way
   # merge_nvt_ps/production_ns do, since each window is short and cheap
-  # relative to the 20 ns direct-density production run. Halved from an
-  # initial 100000 to 50000 when pmf_n_windows was raised 20->44 (to keep
-  # the full scan's total step count, and so its RCCS walltime, roughly
-  # unchanged) -- safe to shrink given the first scan's own per-window
-  # data showed no visible within-window relaxation ramp even at the
-  # softer k=2 spring (already flat from early in each window), and a
-  # stiffer spring only relaxes faster, not slower.
-  pmf_steps_per_window: 50000
+  # relative to the 20 ns direct-density production run. Shrunk again,
+  # 50000->18000, when pmf_n_windows was raised 44->120 (see its comment
+  # above) -- same rationale as the earlier 100000->50000 halving: keep
+  # the full scan's total step count (and RCCS walltime -- the 44-window
+  # ST scan's own LAMMPS log reported ~10h01m of actual compute against
+  # a 12h PBS request, so holding total steps roughly flat matters) from
+  # growing by the same ~2.7x as the window count, which the per-window
+  # equilibration-time evidence (flat from early in every window, at
+  # every spring constant tried so far) says is safe to shrink.
+  pmf_steps_per_window: 18000
   # Raw (unaveraged) z-COM sample interval for Colvars'
   # colvarsTrajFrequency, in steps -- MBAR needs the actual time series,
   # not a block average (unlike density_chunk_n{every,repeat,freq}
   # above, which deliberately IS block-averaged for the direct-density
-  # method).
-  pmf_sample_every_steps: 50
+  # method). Halved, 50->25, alongside pmf_steps_per_window's own shrink
+  # above, to partly offset the smaller per-window step count's smaller
+  # raw sample count (1000->720 samples/window) -- negligible extra
+  # cost (just a bit more .colvars.traj text), so no reason not to.
+  pmf_sample_every_steps: 25
   # Full-system (all atoms, not just the fragment) netCDF trajectory dump
   # interval, in steps -- for visually inspecting the scan (VMD/OVITO/
   # MDAnalysis), e.g. to check the solvent's own behavior around the
