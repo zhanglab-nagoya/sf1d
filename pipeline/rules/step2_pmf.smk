@@ -89,6 +89,25 @@ def pmf_z0_bounds(species):
     return z0_start, z0_end
 
 
+def pmf_orientation_params(species):
+    """(backbone_atom_ids_str, sidechain_atom_ids_str, orient_start) for
+    the PMF scan's second ("orient") colvar -- see the "Fix the PMF scan's
+    contact-region sampling failure via a driven orientation collective
+    variable" plan. Atom ID sets come from
+    rules/step2_equilibrate.smk's fragment_backbone_sidechain_split();
+    orient_start is that same split's side-chain-COM-z minus backbone-
+    COM-z in relaxed.data's starting geometry (atom_ids_com_z), the same
+    "read off the starting structure, don't pre-equilibrate" convention
+    pmf_z0_bounds() already uses for z0_start."""
+    data_path = relaxed_data_path(species)
+    _, frag_lo, frag_hi = insert_molid_info(inserted_data_path(species))
+    backbone_ids, sidechain_ids = fragment_backbone_sidechain_split(data_path, frag_lo, frag_hi)
+    orient_start = atom_ids_com_z(data_path, sidechain_ids) - atom_ids_com_z(data_path, backbone_ids)
+    backbone_ids_str = " ".join(str(i) for i in backbone_ids)
+    sidechain_ids_str = " ".join(str(i) for i in sidechain_ids)
+    return backbone_ids_str, sidechain_ids_str, orient_start
+
+
 rule render_pmf_colvars_config:
     input:
         "lmp/pmf_colvars.inp.template",
@@ -102,6 +121,9 @@ rule render_pmf_colvars_config:
         frag_atom_hi=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[1],
         z0_start=lambda wc, input: pmf_z0_bounds(wc.species)[0],
         z0_end=lambda wc, input: pmf_z0_bounds(wc.species)[1],
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        orient_start=lambda wc, input: pmf_orientation_params(wc.species)[2],
         spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
         steps_per_window=config["slab"]["pmf_steps_per_window"],
         n_windows=config["slab"]["pmf_n_windows"],

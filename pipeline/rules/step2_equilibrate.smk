@@ -314,6 +314,180 @@ def fragment_com_z(data_path, frag_lo, frag_hi):
     return sum(z * m for z, m in zs_masses) / total_mass
 
 
+def atom_ids_com_z(data_path, atom_ids):
+    """Mass-weighted mean z (A) of an explicit ATOM ID set (not a molid
+    range) in data_path -- same mass-weighting rationale as fragment_com_z
+    (must match Colvars' own mass-weighted group COM convention), but for
+    the "orient" colvar's backbone/side-chain atom groups
+    (fragment_backbone_sidechain_split) rather than the whole fragment."""
+    atom_ids = set(atom_ids)
+    masses_by_type = {}
+    zs_masses = []
+    section = None
+    with open(data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Masses":
+                section = "Masses"
+                continue
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                section = "Atoms"
+                continue
+            if not stripped:
+                continue
+            fields = stripped.split()
+            if section == "Masses":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                masses_by_type[int(fields[0])] = float(fields[1])
+            elif section == "Atoms":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                if int(fields[0]) in atom_ids:
+                    atype = int(fields[2])
+                    zs_masses.append((float(fields[6]), masses_by_type[atype]))
+    if not zs_masses:
+        raise ValueError(f"none of the given atom IDs found in {data_path}")
+    total_mass = sum(m for _, m in zs_masses)
+    return sum(z * m for z, m in zs_masses) / total_mass
+
+
+def fragment_backbone_sidechain_split(data_path, frag_lo, frag_hi):
+    """Splits the fragment's own atoms (molid in [frag_lo, frag_hi], same
+    convention as fragment_com_z) into a "backbone" and a "side chain" atom
+    ID set, for the PMF/Colvars scan's second ("orient") collective
+    variable (rules/step2_pmf.smk) -- see the "Fix the PMF scan's
+    contact-region sampling failure via a driven orientation collective
+    variable" plan for why this exists: ST's bulky alkyl side chain was
+    found (by directly inspecting the PMF scan's atomic trajectory) to
+    reorient on a slow, ~100s-of-ps timescale that the single whole-
+    fragment-COM colvar doesn't control, badly undersampling the contact
+    region; this split feeds a second colvar that actively drives that
+    reorientation instead of waiting for it.
+
+    Works by connected components of the fragment's CARBON-ONLY bond graph
+    (direct C-C bonds only -- a C-O-C ester linkage does NOT connect two
+    components, which is exactly the bond this split should cut on): the
+    one component containing a branch (carbon-degree >= 3) carbon is the
+    methacrylate backbone (the quaternary alpha-carbon, its pendant methyl,
+    both chain-end caps, and the ester carbonyl carbon all end up in this
+    one component, confirmed live for both ST and MMA); the largest other
+    component is the side chain (ST: the C18 alkyl tail, 55 atoms; MMA:
+    just the ester's own terminal methyl, 4 atoms -- correctly tiny, no
+    reorientation problem expected or found there). Hydrogens and bridging
+    heteroatoms (e.g. the ester oxygen, bonded to carbons in both
+    components) are assigned to whichever component their bonded carbon(s)
+    belong to, with bridging heteroatoms going to the backbone by
+    convention. Verified against both species' relaxed.data to match this
+    session's independent, by-hand topology analysis exactly."""
+    masses_by_type = {}
+    atom_type = {}
+    bonds = []
+    section = None
+    with open(data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Masses":
+                section = "Masses"
+                continue
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                section = "Atoms"
+                continue
+            if stripped == "Bonds" or stripped.startswith("Bonds "):
+                section = "Bonds"
+                continue
+            if not stripped:
+                continue
+            fields = stripped.split()
+            if section == "Masses":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                masses_by_type[int(fields[0])] = float(fields[1])
+            elif section == "Atoms":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                aid, mol, typ = int(fields[0]), int(fields[1]), int(fields[2])
+                if frag_lo <= mol <= frag_hi:
+                    atom_type[aid] = typ
+            elif section == "Bonds":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                a1, a2 = int(fields[2]), int(fields[3])
+                if a1 in atom_type and a2 in atom_type:
+                    bonds.append((a1, a2))
+
+    if not atom_type:
+        raise ValueError(f"no fragment atoms (molid {frag_lo}:{frag_hi}) found in {data_path}")
+
+    def is_carbon(aid):
+        return 11 < masses_by_type[atom_type[aid]] < 13
+
+    frag_ids = set(atom_type)
+    adj = {a: [] for a in frag_ids}
+    for a, b in bonds:
+        adj[a].append(b)
+        adj[b].append(a)
+
+    carbons = [a for a in frag_ids if is_carbon(a)]
+    c_adj = {c: [n for n in adj[c] if is_carbon(n)] for c in carbons}
+
+    seen = set()
+    components = []
+    for c in carbons:
+        if c in seen:
+            continue
+        comp = set()
+        stack = [c]
+        while stack:
+            cur = stack.pop()
+            if cur in comp:
+                continue
+            comp.add(cur)
+            seen.add(cur)
+            for n in c_adj[cur]:
+                if n not in comp:
+                    stack.append(n)
+        components.append(comp)
+
+    branch_components = [comp for comp in components if any(len(c_adj[c]) >= 3 for c in comp)]
+    if len(branch_components) != 1:
+        raise ValueError(
+            f"{data_path}: expected exactly one carbon-only component containing a "
+            f"branch (degree>=3) carbon, found {len(branch_components)} -- fragment "
+            "topology doesn't match the assumed single-branch-point (methacrylate-like) "
+            "structure this split assumes."
+        )
+    backbone_carbons = branch_components[0]
+    other_components = [comp for comp in components if comp is not backbone_carbons]
+    sidechain_carbons = (
+        max(other_components, key=lambda comp: (len(comp), -min(comp))) if other_components else set()
+    )
+
+    backbone_ids = set(backbone_carbons)
+    sidechain_ids = set(sidechain_carbons)
+
+    for a in frag_ids:
+        if is_carbon(a) or a in backbone_ids or a in sidechain_ids:
+            continue
+        nbr_carbons = [n for n in adj[a] if is_carbon(n)]
+        if not nbr_carbons:
+            continue
+        groups = {("sidechain" if n in sidechain_ids else "backbone") for n in nbr_carbons}
+        if groups == {"sidechain"}:
+            sidechain_ids.add(a)
+        else:
+            backbone_ids.add(a)
+
+    backbone_ids |= frag_ids - backbone_ids - sidechain_ids  # safety net for any stray unassigned atom
+
+    return sorted(backbone_ids), sorted(sidechain_ids)
+
+
 def inserted_data_path(species):
     return f"{SLAB_RES}/{species}/inserted.data"
 

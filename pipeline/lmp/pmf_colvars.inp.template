@@ -21,6 +21,22 @@
 # `forceNoPBC yes`: the fragment stays within one contiguous region of
 # the box throughout the scan (contact face out to the bulk midpoint),
 # so periodic wrapping could only produce a spurious jump, never help.
+#
+# `orient` is a SECOND colvar, added per the "Fix the PMF scan's contact-
+# region sampling failure via a driven orientation collective variable"
+# plan: the fragment's own side chain was found (by directly inspecting
+# the first PMF scan's atomic trajectory) to reorient on a slow,
+# ~100s-of-ps timescale that z_frag alone doesn't control or force, badly
+# undersampling the contact region (confirmed for ST's C18 alkyl tail; MMA
+# has no such slow side chain, per rules/step2_equilibrate.smk's
+# fragment_backbone_sidechain_split(), so this colvar costs it very
+# little). Unlike z_frag, BOTH main and ref here are ordinary atom groups
+# (no dummyAtom) -- confirmed valid against the Colvars refman
+# (sec_colvar.html's distanceZ section types both main and ref as plain
+# "Atom group"; the dummy-atom option is for only one of them, not
+# required) -- so this reduces to exactly
+# z(side-chain COM) - z(backbone COM), a purely intramolecular measure
+# with no dependence on the substrate or lab frame.
 
 colvarsTrajFrequency    {{ params.sample_every_steps }}
 
@@ -38,6 +54,20 @@ colvar {
     }
 }
 
+colvar {
+    name orient
+    distanceZ {
+        main {
+            atomNumbers {{ params.sidechain_atom_ids }}
+        }
+        ref {
+            atomNumbers {{ params.backbone_atom_ids }}
+        }
+        axis (0.0, 0.0, 1.0)
+        forceNoPBC yes
+    }
+}
+
 # One harmonic bias, stepped through params.n_windows discrete stages in
 # this single run (targetNumStages/targetNumSteps) -- see the plan's
 # "One Colvars config, one multi-stage harmonic bias, one LAMMPS run"
@@ -45,11 +75,24 @@ colvar {
 # entirely. outputCenters on records the active target alongside each
 # logged z_frag sample in the .colvars.traj output, so window boundaries
 # are explicit in the data rather than inferred from step arithmetic.
+#
+# colvars/centers/targetCenters now list TWO values each (z_frag, orient),
+# per the Colvars refman's multi-colvar harmonic form (sec_colvarbias.html,
+# eq. 46): V = (k/2) sum_i [(xi_i - xi0_i)/w_i]^2, one shared, SCALED
+# forceConstant k, each colvar normalized by its own `width` (left at the
+# default 1.0 here since both colvars are already in the same units, A).
+# orient's target is fixed at 0.0 for both species by convention -- "side
+# chain and backbone COM at the same z, molecule flat relative to the
+# surface normal" -- a parameter-free reference point, not an assumption
+# about the true adsorbed orientation (the restraint's own holding force,
+# recovered via MBAR, is what actually reveals that). orient's start
+# value (params.orient_start) is read off relaxed.data's own starting
+# geometry, the same convention already used for z0_start.
 harmonic {
     name            us_scan
-    colvars         z_frag
-    centers         {{ params.z0_start }}
-    targetCenters   {{ params.z0_end }}
+    colvars         z_frag orient
+    centers         {{ params.z0_start }} {{ params.orient_start }}
+    targetCenters   {{ params.z0_end }} 0.0
     forceConstant   {{ params.spring_k }}
     targetNumSteps  {{ params.steps_per_window }}
     targetNumStages {{ params.n_windows - 1 }}
