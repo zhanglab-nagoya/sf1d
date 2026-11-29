@@ -11,21 +11,29 @@ regions share the same 1 Angstrom bin width and the same species' per-atom
 volume), so the raw `density/number` column from `fix ave/chunk` can be used
 directly as phi -- no mass/volume conversion needed.
 
-Geometry: merged.data places the substrate as a single contiguous block
-[sub_zmin, sub_zmax] (confirmed live 2026-11-08 by directly reading its
-Atoms section, for both species -- NOT two separate periodic-wrapped
-chunks as the box's zero/nonzero hexadecane-density regions alone might
-suggest). Everything outside that range is a single contiguous "liquid
-arc" running from sub_zmax up through the box's periodic wrap back down to
-sub_zmin, parameterized by arc-length coordinate s = (z - sub_zmax) % Lz,
-s in (0, arc_length). s=0 is the substrate's "upper" face; s=arc_length is
-its "lower" face (approached by the liquid via the periodic wrap). This
-generalizes cleanly over an asymmetry confirmed live 2026-11-08: ST's 10 ns
-production run left a genuine ~10 A vacuum gap at the wrap-around (lower)
-face -- the liquid never fully closed that side -- while MMA's did close
-it and sees contact on both faces. Each face's validity (real liquid
-contact vs. a vacuum/free-surface edge) is checked independently per
-species against config.yaml's slab.chis_min_contact_density_fraction,
+Geometry: box_data (results/slab/{species}/relaxed.data -- NOT merged.data)
+places the substrate as a single contiguous block [sub_zmin, sub_zmax]
+(confirmed live 2026-11-08 by directly reading its Atoms section, for both
+species -- NOT two separate periodic-wrapped chunks as the box's zero/
+nonzero hexadecane-density regions alone might suggest). This MUST be
+relaxed.data, not merged.data: the fragment-insertion redesign's
+close_liquid_gap.py resizes the z-box between those two stages (confirmed
+live 2026-11-18 -- MMA's merged.data has zhi=108.86 A, but the box the
+production run (and these density profiles) actually used, per relaxed.data,
+has zhi=87.56 A), so merged.data's Lz/sub_zmin/sub_zmax no longer describe
+the geometry fix_ave/chunk's bins were computed in. Everything outside
+[sub_zmin, sub_zmax] is a single contiguous "liquid arc" running from
+sub_zmax up through the box's periodic wrap back down to sub_zmin,
+parameterized by arc-length coordinate s = (z - sub_zmax) % Lz, s in
+(0, arc_length). s=0 is the substrate's "upper" face; s=arc_length is its
+"lower" face (approached by the liquid via the periodic wrap). This
+generalizes cleanly over an asymmetry confirmed live 2026-11-08 against the
+first, since-superseded flow2-ai run: ST's production left a genuine ~10 A
+vacuum gap at the wrap-around (lower) face -- the liquid never fully closed
+that side -- while MMA's did close it and sees contact on both faces (not
+yet re-confirmed against the redesigned-pipeline run). Each face's validity
+(real liquid contact vs. a vacuum/free-surface edge) is checked
+independently per species against config.yaml's slab.chis_min_contact_density_fraction,
 using hexadecane's own mean density there (hundreds of molecules, well
 sampled, unlike the single fragment).
 
@@ -53,90 +61,9 @@ Run as a snakemake `script:` -- `snakemake` is injected (input/output/params).
 import numpy as np
 import yaml
 
+from chis_geometry import read_data_header_and_substrate_z, classify_bins, parse_density_profile
+
 SUBSTRATE_LABEL = {"ST": "A", "MMA": "B"}
-
-
-def read_data_header_and_substrate_z(data_path, n_sub_types):
-    """box (xlo,xhi,ylo,yhi,zlo,zhi) and the substrate's own [zmin,zmax],
-    reading merged.data directly (atom_style full: id mol type q x y z).
-    The substrate always has the LAST n_sub_types atom types (merge_slab.py
-    offsets the organic side's types to 1..n_org_types and appends the
-    substrate's at n_org_types+1..n_org_types+n_sub_types)."""
-    box = {}
-    n_atom_types = None
-    atoms = []
-    in_atoms = False
-    with open(data_path) as fh:
-        for line in fh:
-            stripped = line.split("#")[0].strip()
-            if not in_atoms:
-                if stripped.endswith("atom types"):
-                    n_atom_types = int(stripped.split()[0])
-                for key in ("xlo xhi", "ylo yhi", "zlo zhi"):
-                    if stripped.endswith(key):
-                        lo, hi = stripped.split()[:2]
-                        box[key.split()[0]] = (float(lo), float(hi))
-                if stripped == "Atoms" or stripped.startswith("Atoms "):
-                    in_atoms = True
-                continue
-            fields = stripped.split()
-            if not fields:
-                continue
-            if not fields[0].isdigit():
-                break
-            atoms.append(fields)
-    if n_atom_types is None or len(box) != 3:
-        raise ValueError(f"missing header fields in {data_path}")
-
-    n_org_types = n_atom_types - n_sub_types
-    sub_zs = [float(f[6]) for f in atoms if int(f[2]) > n_org_types]
-    if not sub_zs:
-        raise ValueError(f"no substrate atoms (type > {n_org_types}) found in {data_path}")
-
-    lz = box["zlo"][1] - box["zlo"][0]
-    if abs(box["zlo"][0]) > 1e-6:
-        raise ValueError(f"{data_path}: expected zlo==0, got {box['zlo'][0]} -- the arc-length math below assumes it")
-    return lz, min(sub_zs), max(sub_zs)
-
-
-def parse_density_profile(path):
-    """fix ave/chunk density/number output -> (timesteps, coords, dens),
-    dens shape (n_windows, n_bins), coords shape (n_bins,) -- bin centers,
-    identical across windows (one shared `compute chunk/atom` for both
-    species' fixes, lmp/production.lmp.template)."""
-    with open(path) as fh:
-        lines = fh.readlines()
-    timesteps, coords, dens = [], None, []
-    i, n = 0, len(lines)
-    while i < n:
-        line = lines[i].strip()
-        if not line or line.startswith("#"):
-            i += 1
-            continue
-        ts, nchunks, _total = line.split()
-        nchunks = int(nchunks)
-        block = lines[i + 1 : i + 1 + nchunks]
-        c = np.array([float(l.split()[1]) for l in block])
-        d = np.array([float(l.split()[3]) for l in block])
-        if coords is None:
-            coords = c
-        timesteps.append(int(ts))
-        dens.append(d)
-        i += 1 + nchunks
-    return np.array(timesteps), coords, np.array(dens)
-
-
-def classify_bins(coords, lz, sub_zmin, sub_zmax, contact_width, bulk_margin):
-    """Returns (upper_contact, lower_contact, bulk) boolean masks over
-    coords, per the module docstring's arc-length parameterization."""
-    in_substrate = (coords >= sub_zmin) & (coords <= sub_zmax)
-    s = np.mod(coords - sub_zmax, lz)  # 0 at the upper face, arc_length at the lower
-    arc_length = lz - (sub_zmax - sub_zmin)
-
-    upper_contact = (~in_substrate) & (s <= contact_width)
-    lower_contact = (~in_substrate) & (s >= arc_length - contact_width)
-    bulk = (~in_substrate) & (s > bulk_margin) & (s < arc_length - bulk_margin)
-    return upper_contact, lower_contact, bulk
 
 
 def running_cumulative_mean(per_window_region_mean):
@@ -147,10 +74,10 @@ def running_cumulative_mean(per_window_region_mean):
     return cs / counts
 
 
-def compute_species_chis(species, fragment_path, hexadecane_path, merged_data_path,
+def compute_species_chis(species, fragment_path, hexadecane_path, box_data_path,
                           n_sub_types, a_angstrom, contact_width_a, bulk_margin_a,
                           min_contact_fraction, discard_fraction, convergence_tol):
-    lz, sub_zmin, sub_zmax = read_data_header_and_substrate_z(merged_data_path, n_sub_types)
+    lz, sub_zmin, sub_zmax = read_data_header_and_substrate_z(box_data_path, n_sub_types)
 
     frag_ts, coords, frag_dens = parse_density_profile(fragment_path)
     hex_ts, coords_hex, hex_dens = parse_density_profile(hexadecane_path)
@@ -255,14 +182,14 @@ def main():
 
     chis = {}
     diagnostics = {}
-    for species, fragment_path, hexadecane_path, merged_data_path in zip(
+    for species, fragment_path, hexadecane_path, box_data_path in zip(
         params.species,
         snakemake.input.fragment_density,
         snakemake.input.hexadecane_density,
-        snakemake.input.merged_data,
+        snakemake.input.box_data,
     ):
         chis_x, diag = compute_species_chis(
-            species, fragment_path, hexadecane_path, merged_data_path,
+            species, fragment_path, hexadecane_path, box_data_path,
             n_sub_types, a_angstrom,
             params.contact_width_a, params.bulk_margin_a,
             params.min_contact_fraction, params.discard_fraction,

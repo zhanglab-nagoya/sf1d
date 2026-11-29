@@ -232,6 +232,88 @@ def insert_molid_info(inserted_data_path):
     return hex_max_molid, frag_lo, frag_hi
 
 
+def fragment_atom_id_range(inserted_data_path):
+    """Fragment's own [atom_id_lo, atom_id_hi] in inserted.data (and
+    unchanged thereafter in minimized/relaxed.data -- these later NVT
+    stages never resort or renumber atoms). Needed by the PMF/Colvars
+    scan (rules/step2_pmf.smk) to select the fragment via Colvars'
+    `atomNumbersRange`, which takes atom IDs, not molecule IDs.
+    insert_fragment.py appends the fragment's atoms last with fresh,
+    consecutive IDs, so this is just the min/max atom ID among rows
+    whose molid is in insert_molid_info()'s [frag_lo, frag_hi]."""
+    _, frag_lo, frag_hi = insert_molid_info(inserted_data_path)
+    atom_ids = []
+    in_atoms = False
+    with open(inserted_data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                in_atoms = True
+                continue
+            if in_atoms:
+                fields = stripped.split()
+                if not fields:
+                    continue
+                if not fields[0].isdigit():
+                    break
+                if frag_lo <= int(fields[1]) <= frag_hi:
+                    atom_ids.append(int(fields[0]))
+    if not atom_ids:
+        raise ValueError(f"no fragment atoms (molid {frag_lo}:{frag_hi}) found in {inserted_data_path}")
+    return min(atom_ids), max(atom_ids)
+
+
+def fragment_com_z(data_path, frag_lo, frag_hi):
+    """Mass-weighted mean z (A) of the fragment's own atoms in data_path --
+    used as the PMF/Colvars scan's z0_start/z0_end reference frame
+    (rules/step2_pmf.smk). Must be mass-weighted, not a plain atom-count
+    mean: LAMMPS Colvars' `distanceZ` component computes its `main`
+    group's position as a mass-weighted centre of mass (same convention
+    as its `distance`/`distanceVec` components), confirmed live against
+    the first scan run for MMA -- the colvars trajectory's very first
+    logged z_frag sample (step 0, before the restraint had time to act)
+    matched this function's mass-weighted mean to 4 decimal places,
+    while an earlier, unweighted version of this function was off by
+    ~0.5 A from that same sample. That earlier version's unweighted
+    target was therefore already offset from what Colvars actually
+    measures/restrains, before any dynamics even ran -- part of why the
+    scan's sampled mean z sat ~1 A away from each window's nominal
+    target everywhere, uniformly, regardless of position (confirmed:
+    a 10x-longer single-window diagnostic reproduced the identical
+    offset, ruling out non-equilibrium drift as the cause)."""
+    masses_by_type = {}
+    zs_masses = []
+    section = None
+    with open(data_path) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped == "Masses":
+                section = "Masses"
+                continue
+            if stripped == "Atoms" or stripped.startswith("Atoms "):
+                section = "Atoms"
+                continue
+            if not stripped:
+                continue
+            fields = stripped.split()
+            if section == "Masses":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                masses_by_type[int(fields[0])] = float(fields[1])
+            elif section == "Atoms":
+                if not fields[0].isdigit():
+                    section = None
+                    continue
+                if frag_lo <= int(fields[1]) <= frag_hi:
+                    atype = int(fields[2])
+                    zs_masses.append((float(fields[6]), masses_by_type[atype]))
+    if not zs_masses:
+        raise ValueError(f"no fragment atoms (molid {frag_lo}:{frag_hi}) found in {data_path}")
+    total_mass = sum(m for _, m in zs_masses)
+    return sum(z * m for z, m in zs_masses) / total_mass
+
+
 def inserted_data_path(species):
     return f"{SLAB_RES}/{species}/inserted.data"
 
