@@ -210,6 +210,405 @@ rule compute_pmf_chis:
         "../scripts/compute_pmf_chis.py"
 
 
+def pmf_grid_window_params(species, window):
+    """(z_center, orient_center) for replica window index `window`
+    (0..pmf_n_windows-1) -- the SAME linear grid the baseline single-sweep
+    scan's `targetNumStages`/`targetNumSteps` already steps through
+    (confirmed live this session: adjacent-window center spacing is
+    exactly constant), so Pathway B's 120 independent windows land on
+    identical (z, orient) targets to the baseline/longdwell/jarzynski
+    pathways for direct comparability."""
+    n_windows = config["slab"]["pmf_n_windows"]
+    z0_start, z0_end = pmf_z0_bounds(species)
+    _, _, orient_start = pmf_orientation_params(species)
+    frac = window / (n_windows - 1)
+    z_center = z0_start + (z0_end - z0_start) * frac
+    orient_center = orient_start + (0.0 - orient_start) * frac
+    return z_center, orient_center
+
+
+# ---------------------------------------------------------------------------
+# Pathway A ("longdwell"): identical single-sweep scan, just a much longer
+# dwell per window (config.yaml's slab.pmf_longdwell_steps_per_window) --
+# see the "Three parallel PMF-route fixes" plan. Pure reuse of the same
+# templates/scripts as the baseline rules above, only params/output paths
+# differ.
+# ---------------------------------------------------------------------------
+
+
+rule render_pmf_colvars_config_longdwell:
+    input:
+        "lmp/pmf_colvars.inp.template",
+        inserted_data_path("{species}"),
+        relaxed_data_path("{species}"),
+        "results/segment_volume.yaml",
+    output:
+        f"{SLAB_RES}/{{species}}/pmf_colvars_longdwell.inp",
+    params:
+        frag_atom_lo=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[0],
+        frag_atom_hi=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[1],
+        z0_start=lambda wc, input: pmf_z0_bounds(wc.species)[0],
+        z0_end=lambda wc, input: pmf_z0_bounds(wc.species)[1],
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        orient_start=lambda wc, input: pmf_orientation_params(wc.species)[2],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        steps_per_window=config["slab"]["pmf_longdwell_steps_per_window"],
+        n_windows=config["slab"]["pmf_n_windows"],
+        sample_every_steps=config["slab"]["pmf_sample_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule render_pmf_scan_lmp_longdwell:
+    input:
+        "lmp/pmf_scan.lmp.template",
+        LMP_COMMON_TEMPLATE,
+        inserted_data_path("{species}"),
+    output:
+        f"{SLAB_RES}/{{species}}/pmf_scan_longdwell.lmp",
+    params:
+        n_org_types=lambda wc, input: n_org_types(inserted_data_path(wc.species)),
+        max_org_molid=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[0],
+        frag_molid_lo=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[1],
+        frag_molid_hi=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[2],
+        cutoff=config["slab"]["merge_cutoff_angstrom"],
+        kspace_accuracy=config["slab"]["merge_kspace_accuracy"],
+        timestep_fs=config["slab"]["merge_nvt_timestep_fs"],
+        temperature_K=config["temperature_K"],
+        read_data="relaxed.data",
+        colvars_config="pmf_colvars_longdwell.inp",
+        output_prefix="pmf_longdwell",
+        total_steps=lambda wc: config["slab"]["pmf_longdwell_steps_per_window"] * config["slab"]["pmf_n_windows"],
+        write_prefix="pmf_longdwell_final",
+        dump_every_steps=config["slab"]["pmf_dump_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule lmp_pmf_scan_longdwell:
+    input:
+        lmp=f"{SLAB_RES}/{{species}}/pmf_scan_longdwell.lmp",
+        colvars_config=f"{SLAB_RES}/{{species}}/pmf_colvars_longdwell.inp",
+        data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        coeffs=f"{SLAB_RES}/{{species}}/merged_coeffs.lmp",
+    output:
+        traj=f"{SLAB_RES}/{{species}}/pmf_longdwell.colvars.traj",
+        data_out=f"{SLAB_RES}/{{species}}/pmf_longdwell_final.data",
+        restart=f"{SLAB_RES}/{{species}}/pmf_longdwell_final.restart",
+    params:
+        omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
+    wildcard_constraints:
+        species="ST|MMA",
+    shell:
+        'cd "$(dirname {input.lmp})" && '
+        'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
+        '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
+
+
+rule compute_pmf_chis_longdwell:
+    input:
+        traj=f"{SLAB_RES}/{{species}}/pmf_longdwell.colvars.traj",
+        box_data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        hexadecane_density=f"{SLAB_RES}/{{species}}/hexadecane_density.profile",
+        segment_volume="results/segment_volume.yaml",
+    output:
+        chis=f"{SLAB_RES}/{{species}}/chis_pmf_longdwell.yaml",
+        diagnostics=f"{SLAB_RES}/{{species}}/chis_pmf_longdwell_diagnostics.yaml",
+    params:
+        n_sub_types=N_SUB_TYPES,
+        contact_width_a=config["slab"]["chis_contact_width_a"],
+        bulk_margin_a=config["slab"]["chis_bulk_margin_a"],
+        chis_discard_fraction=config["slab"]["chis_discard_fraction"],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        temperature_K=config["temperature_K"],
+    wildcard_constraints:
+        species="ST|MMA",
+    conda:
+        "../envs/analysis.yaml"
+    localrule: True
+    script:
+        "../scripts/compute_pmf_chis.py"
+
+
+# ---------------------------------------------------------------------------
+# Pathway B ("replica"): pmf_n_windows INDEPENDENT per-window LAMMPS runs
+# (re-randomized velocities, fixed harmonic restraint, no inter-window
+# memory), aggregated into one trajectory that compute_pmf_chis.py's
+# EXISTING parse_colvars_traj/mbar_reweight_density consume unchanged.
+# ---------------------------------------------------------------------------
+
+
+rule render_pmf_replica_colvars_config:
+    input:
+        "lmp/pmf_replica_colvars.inp.template",
+        inserted_data_path("{species}"),
+        relaxed_data_path("{species}"),
+        "results/segment_volume.yaml",
+    output:
+        f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_colvars.inp",
+    params:
+        frag_atom_lo=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[0],
+        frag_atom_hi=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[1],
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        z_center=lambda wc, input: pmf_grid_window_params(wc.species, int(wc.window))[0],
+        orient_center=lambda wc, input: pmf_grid_window_params(wc.species, int(wc.window))[1],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        sample_every_steps=config["slab"]["pmf_sample_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule render_pmf_replica_window_lmp:
+    input:
+        "lmp/pmf_replica_window.lmp.template",
+        LMP_COMMON_TEMPLATE,
+        inserted_data_path("{species}"),
+    output:
+        f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_window.lmp",
+    params:
+        n_org_types=lambda wc, input: n_org_types(inserted_data_path(wc.species)),
+        max_org_molid=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[0],
+        frag_molid_lo=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[1],
+        frag_molid_hi=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[2],
+        cutoff=config["slab"]["merge_cutoff_angstrom"],
+        kspace_accuracy=config["slab"]["merge_kspace_accuracy"],
+        timestep_fs=config["slab"]["merge_nvt_timestep_fs"],
+        temperature_K=config["temperature_K"],
+        # Distinct, deterministic per-window seed -- offset well clear of
+        # the jarzynski pathway's own per-replicate seeds below so the two
+        # pathways never accidentally share a velocity realization.
+        velocity_seed=lambda wc: 100000 + int(wc.window),
+        read_data="relaxed.data",
+        colvars_config="pmf_replica_colvars.inp",
+        output_prefix="pmf_replica_window",
+        equilibration_steps=config["slab"]["pmf_replica_equilibration_steps"],
+        production_steps=config["slab"]["pmf_replica_production_steps"],
+        write_prefix="pmf_replica_window_final",
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule lmp_pmf_replica_window:
+    input:
+        lmp=f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_window.lmp",
+        colvars_config=f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_colvars.inp",
+        data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        coeffs=f"{SLAB_RES}/{{species}}/merged_coeffs.lmp",
+    output:
+        traj=f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_window.colvars.traj",
+        data_out=f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_window_final.data",
+    params:
+        omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    shell:
+        'cd "$(dirname {input.lmp})" && '
+        'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
+        '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
+
+
+rule collect_pmf_replica_traj:
+    """Concatenates all pmf_n_windows independent replica windows'
+    .colvars.traj into one file, after discarding each window's own
+    equilibration-phase rows (config.yaml's slab.pmf_replica_equilibration_steps)
+    -- the ONLY place Pathway B needs script logic beyond the shared
+    parse_colvars_traj/mbar_reweight_density compute_pmf_chis.py already
+    has. `step` numbers are NOT globally monotonic across the concatenated
+    file (each window's LAMMPS run restarts its own step count from 0) --
+    confirmed safe: parse_colvars_traj only groups rows by the `x0_*`
+    center columns, never sorts/diffs on `step`."""
+    input:
+        trajs=lambda wc: expand(
+            f"{SLAB_RES}/{{species}}/replica/{{window}}/pmf_replica_window.colvars.traj",
+            species=[wc.species],
+            window=range(config["slab"]["pmf_n_windows"]),
+        ),
+    output:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica.colvars.traj",
+    params:
+        equilibration_steps=config["slab"]["pmf_replica_equilibration_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    run:
+        header = None
+        with open(output.traj, "w") as out_fh:
+            for traj_path in input.trajs:
+                with open(traj_path) as fh:
+                    for line in fh:
+                        if line.startswith("#"):
+                            if header is None:
+                                header = line
+                                out_fh.write(line)
+                            continue
+                        if not line.strip():
+                            continue
+                        step = int(line.split()[0])
+                        if step < params.equilibration_steps:
+                            continue
+                        out_fh.write(line)
+
+
+rule compute_pmf_chis_replica:
+    input:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica.colvars.traj",
+        box_data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        hexadecane_density=f"{SLAB_RES}/{{species}}/hexadecane_density.profile",
+        segment_volume="results/segment_volume.yaml",
+    output:
+        chis=f"{SLAB_RES}/{{species}}/chis_pmf_replica.yaml",
+        diagnostics=f"{SLAB_RES}/{{species}}/chis_pmf_replica_diagnostics.yaml",
+    params:
+        n_sub_types=N_SUB_TYPES,
+        contact_width_a=config["slab"]["chis_contact_width_a"],
+        bulk_margin_a=config["slab"]["chis_bulk_margin_a"],
+        chis_discard_fraction=config["slab"]["chis_discard_fraction"],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        temperature_K=config["temperature_K"],
+    wildcard_constraints:
+        species="ST|MMA",
+    conda:
+        "../envs/analysis.yaml"
+    localrule: True
+    script:
+        "../scripts/compute_pmf_chis.py"
+
+
+# ---------------------------------------------------------------------------
+# Pathway C ("jarzynski"): pmf_jarzynski_n_replicates INDEPENDENT reruns of
+# the SAME cheap single-sweep scan (different velocity seeds), analyzed
+# with pymbar.other_estimators.exp() on each replicate's total accumulated
+# restraint work -- scripts/compute_pmf_chis_jarzynski.py.
+# ---------------------------------------------------------------------------
+
+
+rule render_pmf_colvars_config_jarzynski:
+    input:
+        "lmp/pmf_colvars.inp.template",
+        inserted_data_path("{species}"),
+        relaxed_data_path("{species}"),
+        "results/segment_volume.yaml",
+    output:
+        f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_colvars_jarzynski.inp",
+    params:
+        frag_atom_lo=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[0],
+        frag_atom_hi=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[1],
+        z0_start=lambda wc, input: pmf_z0_bounds(wc.species)[0],
+        z0_end=lambda wc, input: pmf_z0_bounds(wc.species)[1],
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        orient_start=lambda wc, input: pmf_orientation_params(wc.species)[2],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        steps_per_window=config["slab"]["pmf_steps_per_window"],
+        n_windows=config["slab"]["pmf_n_windows"],
+        sample_every_steps=config["slab"]["pmf_sample_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+        replicate=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule render_pmf_scan_lmp_jarzynski:
+    input:
+        "lmp/pmf_scan.lmp.template",
+        LMP_COMMON_TEMPLATE,
+        inserted_data_path("{species}"),
+    output:
+        f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_scan_jarzynski.lmp",
+    params:
+        n_org_types=lambda wc, input: n_org_types(inserted_data_path(wc.species)),
+        max_org_molid=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[0],
+        frag_molid_lo=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[1],
+        frag_molid_hi=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[2],
+        cutoff=config["slab"]["merge_cutoff_angstrom"],
+        kspace_accuracy=config["slab"]["merge_kspace_accuracy"],
+        timestep_fs=config["slab"]["merge_nvt_timestep_fs"],
+        temperature_K=config["temperature_K"],
+        # Distinct per-replicate seed -- offset well clear of the replica
+        # pathway's per-window seeds above.
+        velocity_seed=lambda wc: 200000 + int(wc.replicate),
+        read_data="relaxed.data",
+        colvars_config="pmf_colvars_jarzynski.inp",
+        output_prefix="pmf_jarzynski",
+        total_steps=lambda wc: config["slab"]["pmf_steps_per_window"] * config["slab"]["pmf_n_windows"],
+        write_prefix="pmf_jarzynski_final",
+        dump_every_steps=config["slab"]["pmf_dump_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+        replicate=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule lmp_pmf_scan_jarzynski:
+    input:
+        lmp=f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_scan_jarzynski.lmp",
+        colvars_config=f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_colvars_jarzynski.inp",
+        data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        coeffs=f"{SLAB_RES}/{{species}}/merged_coeffs.lmp",
+    output:
+        traj=f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_jarzynski.colvars.traj",
+        data_out=f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_jarzynski_final.data",
+    params:
+        omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
+    wildcard_constraints:
+        species="ST|MMA",
+        replicate=r"\d+",
+    shell:
+        'cd "$(dirname {input.lmp})" && '
+        'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
+        '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
+
+
+rule compute_pmf_chis_jarzynski:
+    input:
+        trajs=lambda wc: expand(
+            f"{SLAB_RES}/{{species}}/jarzynski/{{replicate}}/pmf_jarzynski.colvars.traj",
+            species=[wc.species],
+            replicate=range(config["slab"]["pmf_jarzynski_n_replicates"]),
+        ),
+        box_data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        hexadecane_density=f"{SLAB_RES}/{{species}}/hexadecane_density.profile",
+        segment_volume="results/segment_volume.yaml",
+    output:
+        chis=f"{SLAB_RES}/{{species}}/chis_pmf_jarzynski.yaml",
+        diagnostics=f"{SLAB_RES}/{{species}}/chis_pmf_jarzynski_diagnostics.yaml",
+    params:
+        n_sub_types=N_SUB_TYPES,
+        contact_width_a=config["slab"]["chis_contact_width_a"],
+        bulk_margin_a=config["slab"]["chis_bulk_margin_a"],
+        chis_discard_fraction=config["slab"]["chis_discard_fraction"],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        temperature_K=config["temperature_K"],
+    wildcard_constraints:
+        species="ST|MMA",
+    conda:
+        "../envs/analysis.yaml"
+    localrule: True
+    script:
+        "../scripts/compute_pmf_chis_jarzynski.py"
+
+
 rule combine_chis_pmf:
     """Merges both species' independently-computed PMF results
     (rule compute_pmf_chis, each runnable as soon as that SAME species'
@@ -241,3 +640,38 @@ rule combine_chis_pmf:
             yaml.safe_dump(chis, fh, sort_keys=False)
         with open(output.diagnostics, "w") as fh:
             yaml.safe_dump(diagnostics, fh, sort_keys=False)
+
+
+rule combine_chis_pmf_variants:
+    """Side-by-side comparison of the baseline single-sweep PMF route
+    against all 3 alternative pathways (see the "Three parallel PMF-route
+    fixes" plan) -- results/chis_pmf_comparison.yaml:
+    {"baseline": {"A":.., "B":..}, "longdwell": {...}, "replica": {...},
+    "jarzynski": {...}}. Deliberately separate from combine_chis_pmf
+    (which stays untouched as the single already-wired-up baseline
+    result) so this comparison rule can be added/removed without
+    disturbing anything that already depends on results/chis_pmf.yaml."""
+    input:
+        baseline=expand(f"{SLAB_RES}/{{species}}/chis_pmf.yaml", species=["ST", "MMA"]),
+        longdwell=expand(f"{SLAB_RES}/{{species}}/chis_pmf_longdwell.yaml", species=["ST", "MMA"]),
+        replica=expand(f"{SLAB_RES}/{{species}}/chis_pmf_replica.yaml", species=["ST", "MMA"]),
+        jarzynski=expand(f"{SLAB_RES}/{{species}}/chis_pmf_jarzynski.yaml", species=["ST", "MMA"]),
+    output:
+        comparison="results/chis_pmf_comparison.yaml",
+    params:
+        species=["ST", "MMA"],
+    localrule: True
+    run:
+        import yaml
+
+        label = {"ST": "A", "MMA": "B"}
+        comparison = {}
+        for variant in ["baseline", "longdwell", "replica", "jarzynski"]:
+            paths = getattr(input, variant)
+            values = {}
+            for species, chis_path in zip(params.species, paths):
+                with open(chis_path) as fh:
+                    values[label[species]] = yaml.safe_load(fh)["chis_x_pmf"]
+            comparison[variant] = values
+        with open(output.comparison, "w") as fh:
+            yaml.safe_dump(comparison, fh, sort_keys=False)

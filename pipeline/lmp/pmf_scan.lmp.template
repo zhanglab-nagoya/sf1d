@@ -18,6 +18,17 @@
 # thermostat.
 {% include "_common_setup.lmp.template" %}
 
+{% if params.velocity_seed is defined %}
+# Re-randomize velocities before this scan -- ONLY set when
+# params.velocity_seed is explicitly passed (the "jarzynski" pathway's
+# independent-replicate reruns, each needing its own distinct thermal
+# realization of the SAME otherwise-unchanged scan; see the "Three
+# parallel PMF-route fixes" plan). Omitted entirely for the baseline/
+# longdwell pathways, which keep relaxed.data's own inherited velocities
+# unchanged, preserving today's already-validated behavior byte-for-byte.
+velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian
+{% endif %}
+
 compute fragtemp fragment temp
 thermo 1000
 thermo_style custom step c_fragtemp c_mobtemp pe ebond eangle edihed evdwl ecoul elong
