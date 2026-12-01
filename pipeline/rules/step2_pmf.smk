@@ -492,6 +492,188 @@ rule compute_pmf_chis_replica:
 
 
 # ---------------------------------------------------------------------------
+# "orientfree" diagnostic: pmf_n_windows INDEPENDENT per-window LAMMPS runs,
+# IDENTICAL to Pathway B's setup, except the harmonic restrains z_frag
+# only -- orient is left unbiased so its own equilibrium at each z can be
+# read off directly, with no assumption about how it depends on z. Not a
+# 4th chis_x_pmf candidate (no compute_pmf_chis_* rule here); feeds
+# analyze_orientfree_vs_coupling.py's comparison against
+# pmf_grid_window_params()'s assumed straight-line coupling instead.
+# ---------------------------------------------------------------------------
+
+
+rule render_pmf_replica_orientfree_colvars_config:
+    input:
+        "lmp/pmf_replica_orientfree_colvars.inp.template",
+        inserted_data_path("{species}"),
+        relaxed_data_path("{species}"),
+        "results/segment_volume.yaml",
+    output:
+        f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_colvars.inp",
+    params:
+        frag_atom_lo=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[0],
+        frag_atom_hi=lambda wc, input: fragment_atom_id_range(inserted_data_path(wc.species))[1],
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        z_center=lambda wc, input: pmf_grid_window_params(wc.species, int(wc.window))[0],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        sample_every_steps=config["slab"]["pmf_sample_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule render_pmf_replica_orientfree_window_lmp:
+    input:
+        "lmp/pmf_replica_window.lmp.template",
+        LMP_COMMON_TEMPLATE,
+        inserted_data_path("{species}"),
+    output:
+        f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_window.lmp",
+    params:
+        n_org_types=lambda wc, input: n_org_types(inserted_data_path(wc.species)),
+        max_org_molid=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[0],
+        frag_molid_lo=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[1],
+        frag_molid_hi=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[2],
+        cutoff=config["slab"]["merge_cutoff_angstrom"],
+        kspace_accuracy=config["slab"]["merge_kspace_accuracy"],
+        timestep_fs=config["slab"]["merge_nvt_timestep_fs"],
+        temperature_K=config["temperature_K"],
+        # Distinct seed range -- clear of both the replica pathway's
+        # (100000+) and the jarzynski pathway's own per-replicate seeds,
+        # so no pathway accidentally shares a velocity realization.
+        velocity_seed=lambda wc: 300000 + int(wc.window),
+        read_data="relaxed.data",
+        colvars_config="pmf_replica_orientfree_colvars.inp",
+        output_prefix="pmf_replica_orientfree_window",
+        equilibration_steps=config["slab"]["pmf_orientfree_equilibration_steps"],
+        production_steps=config["slab"]["pmf_orientfree_production_steps"],
+        write_prefix="pmf_replica_orientfree_window_final",
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule lmp_pmf_replica_orientfree_window:
+    input:
+        lmp=f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_window.lmp",
+        colvars_config=f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_colvars.inp",
+        data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        coeffs=f"{SLAB_RES}/{{species}}/merged_coeffs.lmp",
+    output:
+        traj=f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_window.colvars.traj",
+        data_out=f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_window_final.data",
+    params:
+        omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    shell:
+        'cd "$(dirname {input.lmp})" && '
+        'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
+        '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
+
+
+rule collect_pmf_replica_orientfree_traj:
+    """Concatenates all pmf_n_windows orientfree windows' .colvars.traj
+    into one file, after discarding each window's own equilibration-phase
+    rows (pmf_orientfree_equilibration_steps) -- same convention as
+    collect_pmf_replica_traj. Each window's x0_z_frag column (constant
+    within that window, unique across windows) is enough to regroup rows
+    by window downstream; there's no x0_orient column here since orient
+    isn't under any bias (outputCenters only covers colvars actually
+    restrained)."""
+    input:
+        trajs=lambda wc: expand(
+            f"{SLAB_RES}/{{species}}/replica_orientfree/{{window}}/pmf_replica_orientfree_window.colvars.traj",
+            species=[wc.species],
+            window=range(config["slab"]["pmf_n_windows"]),
+        ),
+    output:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica_orientfree.colvars.traj",
+    params:
+        equilibration_steps=config["slab"]["pmf_orientfree_equilibration_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    run:
+        header = None
+        with open(output.traj, "w") as out_fh:
+            for traj_path in input.trajs:
+                with open(traj_path) as fh:
+                    for line in fh:
+                        if line.startswith("#"):
+                            if header is None:
+                                header = line
+                                out_fh.write(line)
+                            continue
+                        if not line.strip():
+                            continue
+                        step = int(line.split()[0])
+                        if step < params.equilibration_steps:
+                            continue
+                        out_fh.write(line)
+
+
+rule analyze_orientfree_vs_coupling:
+    """Per-window mean/std of the UNBIASED orient colvar, vs. what
+    pmf_grid_window_params()'s assumed straight-line z<->orient coupling
+    would have forced at that same z -- the actual answer to "does
+    orientation relax independently of z." No MBAR here: this is a
+    descriptive comparison, not a free-energy estimate."""
+    input:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica_orientfree.colvars.traj",
+    output:
+        yaml=f"{SLAB_RES}/{{species}}/orient_independent_vs_coupling.yaml",
+    params:
+        n_windows=config["slab"]["pmf_n_windows"],
+        orient_start=lambda wc, input: pmf_orientation_params(wc.species)[2],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    run:
+        import numpy as np
+        import yaml as _yaml
+
+        data = np.loadtxt(input.traj, comments="#")
+        _, z_frag, orient, x0_z = data[:, 0], data[:, 1], data[:, 2], data[:, 3]
+        z0_start, z0_end = pmf_z0_bounds(wildcards.species)
+
+        windows = []
+        for target_z in np.unique(x0_z):
+            mask = x0_z == target_z
+            frac = (target_z - z0_start) / (z0_end - z0_start)
+            orient_assumed = params.orient_start + (0.0 - params.orient_start) * frac
+            orient_mean = float(orient[mask].mean())
+            windows.append(dict(
+                z_center=float(target_z),
+                frac=float(frac),
+                orient_mean_unbiased=orient_mean,
+                orient_std_unbiased=float(orient[mask].std()),
+                orient_assumed_coupling=float(orient_assumed),
+                deviation=orient_mean - orient_assumed,
+                n_samples=int(mask.sum()),
+            ))
+        windows.sort(key=lambda w: w["frac"])
+
+        deviations = np.array([w["deviation"] for w in windows])
+        summary = dict(
+            n_windows=len(windows),
+            mean_abs_deviation=float(np.abs(deviations).mean()),
+            max_abs_deviation=float(np.abs(deviations).max()),
+            rms_deviation=float(np.sqrt((deviations**2).mean())),
+        )
+        with open(output.yaml, "w") as fh:
+            _yaml.safe_dump(dict(summary=summary, windows=windows), fh, sort_keys=False)
+
+
+# ---------------------------------------------------------------------------
 # Pathway C ("jarzynski"): pmf_jarzynski_n_replicates INDEPENDENT reruns of
 # the SAME cheap single-sweep scan (different velocity seeds), analyzed
 # with pymbar.other_estimators.exp() on each replicate's total accumulated

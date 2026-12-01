@@ -1,0 +1,52 @@
+# Colvars configuration for ONE independently-equilibrated window of the
+# "orientfree" diagnostic (rules/step2_pmf.smk's lmp_pmf_replica_orientfree_window)
+# -- see the "Test whether orientation relaxes independently of z" plan.
+# Identical to lmp/pmf_replica_colvars.inp.template EXCEPT the `harmonic`
+# bias below restrains `z_frag` ONLY: `orient` is still defined (so its
+# raw value keeps getting logged to .colvars.traj every
+# params.sample_every_steps, same as always) but carries NO force,
+# letting it relax under the fragment's own unbiased dynamics at this
+# window's fixed z. Whatever orient settles into here is the system's own
+# answer to "what's the equilibrium side-chain orientation at this z,"
+# with no assumption baked in -- compare against
+# rules/step2_pmf.smk's pmf_grid_window_params(), which is what the
+# baseline/longdwell/replica/jarzynski pathways instead FORCE orient to
+# track as a fixed function of z.
+
+colvarsTrajFrequency    {{ params.sample_every_steps }}
+
+colvar {
+    name z_frag
+    distanceZ {
+        main {
+            atomNumbersRange {{ params.frag_atom_lo }}-{{ params.frag_atom_hi }}
+        }
+        ref {
+            dummyAtom (0.0, 0.0, 0.0)
+        }
+        axis (0.0, 0.0, 1.0)
+        forceNoPBC yes
+    }
+}
+
+colvar {
+    name orient
+    distanceZ {
+        main {
+            atomNumbers {{ params.sidechain_atom_ids }}
+        }
+        ref {
+            atomNumbers {{ params.backbone_atom_ids }}
+        }
+        axis (0.0, 0.0, 1.0)
+        forceNoPBC yes
+    }
+}
+
+harmonic {
+    name            us_window
+    colvars         z_frag
+    centers         {{ params.z_center }}
+    forceConstant   {{ params.spring_k }}
+    outputCenters   on
+}
