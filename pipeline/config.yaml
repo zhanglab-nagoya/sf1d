@@ -489,6 +489,25 @@ slab:
   # independent realizations of the whole pulling schedule, not a
   # reanalysis of one existing trajectory.
   pmf_jarzynski_n_replicates: 20
+  # Diagnostic ("orientfree"), not a 4th chis_x_pmf candidate: same
+  # pmf_n_windows independent-window setup as Pathway B, but the harmonic
+  # restrains z_frag ONLY -- orient is left completely unbiased, so
+  # whatever it settles into is the fragment's own answer to "what's the
+  # equilibrium orientation at this z," with no assumption about how
+  # orientation depends on z. Tests the suspicion (confirmed cheaply via
+  # orient_restraint_diag.py against the already-finished orientation-fix
+  # trajectories -- post-settling bias energy on the orient component
+  # averaged 2.85 kT for PAMA ST, 73% of windows above 2 kT, vs. the
+  # ~0.5 kT equipartition expectation for a restraint the dynamics aren't
+  # fighting) that pmf_grid_window_params()'s assumed straight-line
+  # z<->orient coupling is itself wrong, which would explain why forcing
+  # it (the "orientation-fix" pathway, job 10070-10073) made chis_x_pmf
+  # worse rather than better. Same step budget as pmf_replica_* for
+  # cost-parity with Pathway B; may need lengthening later if orient
+  # still hasn't visibly equilibrated within production_steps (orient's
+  # own relaxation was found this session to take ~100s of ps).
+  pmf_orientfree_equilibration_steps: 90000
+  pmf_orientfree_production_steps: 90000
 
   # Deliberately much smaller than the nanogap repo's production slab
   # (16.0 x 15.5 x 5.0 nm, 126720 atoms, sized for a confined single-polymer
