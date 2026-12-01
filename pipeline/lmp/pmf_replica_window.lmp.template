@@ -10,7 +10,11 @@
 # Thermostatting/groups otherwise identical to lmp/pmf_scan.lmp.template.
 {% include "_common_setup.lmp.template" %}
 
-velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian
+# `loop geom` is required (not the default `loop all`) -- confirmed live
+# this session: `mobile`'s atom IDs aren't consecutive (substrate's IDs
+# aren't simply appended after), and LAMMPS' default velocity loop mode
+# requires consecutive IDs ("Atom IDs must be consecutive").
+velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian loop geom
 
 compute fragtemp fragment temp
 thermo 1000
