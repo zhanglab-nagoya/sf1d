@@ -26,7 +26,12 @@
 # parallel PMF-route fixes" plan). Omitted entirely for the baseline/
 # longdwell pathways, which keep relaxed.data's own inherited velocities
 # unchanged, preserving today's already-validated behavior byte-for-byte.
-velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian
+# `loop geom` is required (not the default `loop all`) -- confirmed live
+# this session via lmp/pmf_replica_window.lmp.template's identical line:
+# `mobile`'s atom IDs aren't consecutive (substrate's IDs are interleaved
+# out of range, not simply appended after), and LAMMPS' default velocity
+# loop mode requires consecutive IDs ("Atom IDs must be consecutive").
+velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian loop geom
 {% endif %}
 
 compute fragtemp fragment temp
