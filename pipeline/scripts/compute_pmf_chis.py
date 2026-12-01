@@ -71,7 +71,15 @@ def hexadecane_contact_bulk_ratio(hexadecane_path, lz, sub_zmin, sub_zmax, conta
 def parse_colvars_traj(traj_path):
     """Colvars' plain-text trajectory output (`colvarsTrajFrequency` in
     lmp/pmf_colvars.inp.template): a `#`-commented header naming each
-    column, then one row per logged step. Returns (steps, columns dict).
+    column, then one row per logged step. Returns
+    (steps, z_frag, z_frag_center, orient, orient_center) -- the last two
+    are None when the trajectory has only the single `z_frag` colvar (the
+    original, already-validated single-colvar scans), and the actual
+    `orient`/`x0_orient` arrays when it's one of the two-colvar
+    orientation-fix scans (lmp/pmf_colvars.inp.template's second colvar,
+    per the "Fix the PMF scan's contact-region sampling failure via a
+    driven orientation collective variable" plan) -- both cases are
+    handled by the same mbar_reweight_density() below.
 
     NOT YET CONFIRMED LIVE: the exact column name Colvars uses for
     `outputCenters on` on a `harmonic` bias (the restraint center active
@@ -103,27 +111,57 @@ def parse_colvars_traj(traj_path):
     if "z_frag" not in columns:
         raise ValueError(f"{traj_path}: expected a 'z_frag' column (the colvar value), got {header}")
 
-    center_candidates = [
-        name for name in header
-        if name != "z_frag" and "z_frag" in name
-    ]
-    if len(center_candidates) != 1:
-        raise ValueError(
-            f"{traj_path}: expected exactly one restraint-center column alongside "
-            f"'z_frag' (from `outputCenters on`), found candidates {center_candidates} "
-            f"in header {header} -- confirm the real column name against a live run "
-            "and hardcode it here."
-        )
-    return columns["step"], columns["z_frag"], columns[center_candidates[0]]
+    def center_column(value_name):
+        candidates = [
+            name for name in header
+            if name != value_name and value_name in name
+        ]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"{traj_path}: expected exactly one restraint-center column alongside "
+                f"'{value_name}' (from `outputCenters on`), found candidates {candidates} "
+                f"in header {header} -- confirm the real column name against a live run "
+                "and hardcode it here."
+            )
+        return columns[candidates[0]]
+
+    z_center = center_column("z_frag")
+
+    if "orient" in columns:
+        orient = columns["orient"]
+        orient_center = center_column("orient")
+    else:
+        orient, orient_center = None, None
+
+    return columns["step"], columns["z_frag"], z_center, orient, orient_center
 
 
-def mbar_reweight_density(z_values, centers, spring_k_kcal_per_mol_A2, temperature_K, bin_edges):
+def mbar_reweight_density(
+    z_values, centers, spring_k_kcal_per_mol_A2, temperature_K, bin_edges,
+    orient_values=None, orient_centers=None, orient_spring_k_kcal_per_mol_A2=None,
+):
     """MBAR over the harmonic-umbrella windows (grouped by distinct
     `centers` values, Colvars' targetNumStages already enumerates these
     as the trajectory's own recorded restraint center -- see
     parse_colvars_traj), via pymbar's `FES` (free-energy-surface) class.
     Returns p(z) normalized over bin_edges (a probability density,
     integrates to 1 over the full scanned range).
+
+    When `orient_values`/`orient_centers` are given (the two-colvar
+    orientation-fix scans), each window's reduced potential gains the
+    SECOND quadratic bias term for `orient` vs. its own per-window target
+    -- the harmonic multi-colvar form (Colvars refman sec_colvarbias.html
+    eq. 46): V = (k/2) sum_i [(xi_i - xi0_i)/w_i]^2, one shared spring
+    constant, width=1 for both colvars (confirmed by the smoke test's
+    "force constant ... rescaled to 10 according to the specified width
+    (1)" log line) -- so `orient_spring_k_kcal_per_mol_A2` defaults to the
+    SAME `spring_k_kcal_per_mol_A2` unless overridden. Grouping windows by
+    `centers` (z_frag's own center) alone is still correct here: both
+    colvars' targets move together, once per stage, so z_frag's center is
+    already a unique per-window index regardless of orient's target. The
+    marginal density returned is still over z_frag only -- orient is
+    integrated out, not binned -- since that's the only coordinate
+    compute_chis's contact/bulk regions are defined on.
 
     NOT YET CONFIRMED LIVE: this targets pymbar 4.x's `FES` API
     (`generate_fes`/`get_fes`, histogram estimator) -- envs/analysis.yaml
@@ -137,18 +175,34 @@ def mbar_reweight_density(z_values, centers, spring_k_kcal_per_mol_A2, temperatu
 
     unique_centers = np.unique(centers)
     n_windows = len(unique_centers)
-    window_z = [z_values[centers == c] for c in unique_centers]
+    window_mask = [centers == c for c in unique_centers]
+    window_z = [z_values[m] for m in window_mask]
     n_k = np.array([len(w) for w in window_z])
     all_z = np.concatenate(window_z)
     sample_window = np.repeat(np.arange(n_windows), n_k)
 
+    has_orient = orient_values is not None
+    if has_orient:
+        all_orient = np.concatenate([orient_values[m] for m in window_mask])
+        # one orient target per window -- constant within a window by
+        # construction (the harmonic bias only moves it between stages),
+        # so the first sample's recorded target represents the whole window.
+        window_orient_center = np.array([orient_centers[m][0] for m in window_mask])
+        if orient_spring_k_kcal_per_mol_A2 is None:
+            orient_spring_k_kcal_per_mol_A2 = spring_k_kcal_per_mol_A2
+
     # u_kn[i, n]: reduced potential of window i's harmonic bias,
     # evaluated on every sample n pooled across all windows (MBAR's
     # standard input shape) -- recovered analytically from the known
-    # spring constant/center, no extra Colvars output needed for this.
+    # spring constant/center(s), no extra Colvars output needed for this.
     u_kn = np.zeros((n_windows, len(all_z)))
     for i, c in enumerate(unique_centers):
         u_kn[i, :] = 0.5 * spring_k_kcal_per_mol_A2 * (all_z - c) ** 2 / kT
+        if has_orient:
+            u_kn[i, :] += (
+                0.5 * orient_spring_k_kcal_per_mol_A2
+                * (all_orient - window_orient_center[i]) ** 2 / kT
+            )
     # u_n: the bias each sample was actually generated under (its own
     # window's row of u_kn) -- what FES.generate_fes needs to know which
     # energy to subtract per sample.
@@ -184,7 +238,7 @@ def main():
     contact_width = params.contact_width_a * a_angstrom
     bulk_margin = params.bulk_margin_a * a_angstrom
 
-    steps, z_frag, centers = parse_colvars_traj(snakemake.input.traj)
+    steps, z_frag, centers, orient, orient_centers = parse_colvars_traj(snakemake.input.traj)
 
     # Fine bins spanning the scanned range, for the MBAR-reweighted
     # density -- NOT the same bins as compute_chis.py's 1 A density
@@ -194,7 +248,8 @@ def main():
     bin_edges = np.arange(z_frag.min(), z_frag.max() + 0.5, 0.5)
 
     density = mbar_reweight_density(
-        z_frag, centers, params.spring_k, params.temperature_K, bin_edges
+        z_frag, centers, params.spring_k, params.temperature_K, bin_edges,
+        orient_values=orient, orient_centers=orient_centers,
     )
     bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
 

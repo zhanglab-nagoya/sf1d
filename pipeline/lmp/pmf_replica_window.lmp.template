@@ -1,0 +1,30 @@
+# ONE independently-equilibrated replica window of the PMF scan -- see
+# lmp/pmf_replica_colvars.inp.template and the "Three parallel PMF-route
+# fixes" plan's Pathway B. Reads relaxed.data directly (NOT a neighboring
+# window's end state -- removing the single-sweep's inter-window memory
+# is the whole point), re-randomizes velocities so each window is an
+# independent thermal realization, then runs params.equilibration_steps
+# (discarded by scripts/collect_pmf_replica_traj.py) immediately followed
+# by params.production_steps (kept) under one FIXED harmonic restraint.
+#
+# Thermostatting/groups otherwise identical to lmp/pmf_scan.lmp.template.
+{% include "_common_setup.lmp.template" %}
+
+velocity mobile create {{ params.temperature_K }} {{ params.velocity_seed }} mom yes rot yes dist gaussian
+
+compute fragtemp fragment temp
+thermo 1000
+thermo_style custom step c_fragtemp c_mobtemp pe ebond eangle edihed evdwl ecoul elong
+
+fix frag_nvt fragment nvt temp {{ params.temperature_K }} {{ params.temperature_K }} 100.0
+fix hex_nvt hexadecane nvt temp {{ params.temperature_K }} {{ params.temperature_K }} 100.0
+
+fix Colvars all colvars {{ params.colvars_config }} output {{ params.output_prefix }}
+
+run {{ params.equilibration_steps + params.production_steps }}
+
+unfix Colvars
+unfix hex_nvt
+unfix frag_nvt
+
+write_data {{ params.write_prefix }}.data

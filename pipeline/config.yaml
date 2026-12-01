@@ -463,6 +463,32 @@ slab:
   # reasonable (~1000-2000 frames per scan) while still resolving motion
   # well above the 100 fs/frame needed to see individual-molecule motion.
   pmf_dump_every_steps: 1000
+  # Three alternative PMF-route pathways (results/chis_pmf_comparison.yaml),
+  # run alongside the single-sweep scan above ("baseline") after it failed
+  # to reproduce the known-good chis_A/chis_B even with the orientation fix
+  # (see the "Three parallel PMF-route fixes" plan) -- diagnosed root cause:
+  # pmf_steps_per_window (9 ps) is far shorter than the fragment's own
+  # ~100s-of-ps relaxation time, so no window in the single continuous
+  # sweep reaches true local equilibrium under its own bias.
+  #
+  # Pathway A ("longdwell"): same single continuous sweep, same
+  # pmf_n_windows/spring constant, just a much longer dwell per window --
+  # 10x pmf_steps_per_window, to get into the hundreds-of-ps range.
+  pmf_longdwell_steps_per_window: 180000
+  # Pathway B ("replica"): independent per-window LAMMPS runs (one
+  # pmf_n_windows grid point each, re-randomized velocities, fixed --
+  # not swept -- harmonic restraint), removing the single-sweep's
+  # inter-window memory entirely. Equilibration steps are discarded
+  # before the production/sampling steps that feed MBAR.
+  pmf_replica_equilibration_steps: 90000
+  pmf_replica_production_steps: 90000
+  # Pathway C ("jarzynski"): N independent replicate reruns of the SAME
+  # cheap single-sweep scan (different velocity seeds), analyzed with
+  # pymbar.other_estimators.exp() on each replicate's total accumulated
+  # restraint work instead of MBAR -- genuine Jarzynski averaging needs
+  # independent realizations of the whole pulling schedule, not a
+  # reanalysis of one existing trajectory.
+  pmf_jarzynski_n_replicates: 20
 
   # Deliberately much smaller than the nanogap repo's production slab
   # (16.0 x 15.5 x 5.0 nm, 126720 atoms, sized for a confined single-polymer
