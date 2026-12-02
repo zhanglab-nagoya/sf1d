@@ -509,6 +509,22 @@ slab:
   pmf_orientfree_equilibration_steps: 90000
   pmf_orientfree_production_steps: 90000
 
+  # 4th chis_x_pmf candidate ("replica_free"): combines the orientfree
+  # diagnostic's un-coupled z_frag-only restraint (orient left unbiased --
+  # removes the "replica" pathway's confirmed wrong-coupling free-energy
+  # tax, measured this session at +55.0 kT bulk->contact for PAMA ST vs.
+  # only +11.0 kT for MMA, via a well-converged pymbar MBAR overlap/
+  # free-energy-profile check -- not a sampling artifact) with a per-window
+  # dwell long enough for orient's own ~100s-of-ps relaxation to actually
+  # converge, unlike orientfree's 90 ps (which showed the same contact-
+  # density MBAR collapse as "replica", just from insufficient dwell
+  # instead of the wrong-coupling tax). 600 ps/window total, 6.7x
+  # orientfree's budget; ~2.1h/window-job on flow2-ai's t1-share queue
+  # (measured 6.4 ms/step at 48 threads), ~1,900 points for all 240
+  # windows (120/species) -- trivial against the group's point headroom.
+  pmf_replica_free_equilibration_steps: 600000
+  pmf_replica_free_production_steps: 600000
+
   # Deliberately much smaller than the nanogap repo's production slab
   # (16.0 x 15.5 x 5.0 nm, 126720 atoms, sized for a confined single-polymer
   # shear simulation with a ~168 A solvent column) -- step 2 only needs a
