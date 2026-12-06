@@ -227,6 +227,44 @@ def pmf_grid_window_params(species, window):
     return z_center, orient_center
 
 
+def pmf_z0_bounds_bb(species):
+    """Like pmf_z0_bounds, but z0_start is the fragment's BACKBONE-only
+    center of mass (not the whole-fragment COM) in relaxed.data's starting
+    geometry -- for the backbone-anchored replica_free_bb pathway, where
+    the z_frag colvar restrains the backbone atom group only. Starting the
+    scan at the backbone's own current position (rather than the whole
+    molecule's COM, which for a bulky, asymmetric fragment like ST can sit
+    meaningfully apart from its backbone) keeps window 0's initial pull at
+    ~zero, same rationale as pmf_z0_bounds(). z0_end is unchanged (the
+    contact-zone target doesn't depend on which atom group anchors the
+    scan)."""
+    import yaml
+
+    data_path = relaxed_data_path(species)
+    lz, sub_zmin, sub_zmax = read_data_header_and_substrate_z(data_path, N_SUB_TYPES)
+    _, frag_lo, frag_hi = insert_molid_info(inserted_data_path(species))
+    backbone_ids, _sidechain_ids = fragment_backbone_sidechain_split(data_path, frag_lo, frag_hi)
+    z0_start = atom_ids_com_z(data_path, backbone_ids)
+
+    with open("results/segment_volume.yaml") as fh:
+        seg_vol = yaml.safe_load(fh)
+    a_angstrom = seg_vol["a3_nm3"] ** (1.0 / 3.0) * 10.0
+    contact_width = config["slab"]["chis_contact_width_a"] * a_angstrom
+    z0_end = sub_zmax + contact_width / 2.0
+    return z0_start, z0_end
+
+
+def pmf_grid_window_params_bb(species, window):
+    """z_center for replica_free_bb window index `window` -- same linear
+    grid construction as pmf_grid_window_params(), but over
+    pmf_z0_bounds_bb()'s backbone-anchored endpoints. No orient_center:
+    like replica_free, this pathway leaves `orient` completely unbiased."""
+    n_windows = config["slab"]["pmf_n_windows"]
+    z0_start, z0_end = pmf_z0_bounds_bb(species)
+    frac = window / (n_windows - 1)
+    return z0_start + (z0_end - z0_start) * frac
+
+
 # ---------------------------------------------------------------------------
 # Pathway A ("longdwell"): identical single-sweep scan, just a much longer
 # dwell per window (config.yaml's slab.pmf_longdwell_steps_per_window) --
@@ -832,6 +870,168 @@ rule compute_pmf_chis_replica_free:
 
 
 # ---------------------------------------------------------------------------
+# "replica_free_bb": same independent-window, no-orientation-bias
+# architecture and dwell budget as replica_free (pmf_replica_free_*
+# equilibration/production steps, reused unchanged -- same protocol, only
+# the anchor differs), but z_frag restrains the fragment's BACKBONE atoms
+# only instead of the whole fragment. Added because replica_free's own
+# MBAR diagnostics (healthy adjacent-window overlap 0.17-0.30, smooth
+# monotonic free-energy profile 0 -> 65.1 kT for PAMA ST, no discontinuity
+# at the window-111 convergence anomaly) ruled out sampling failure as the
+# explanation for ST's still-implausible chis_x_pmf there (-25.56), leaving
+# the z_frag colvar's definition itself (whole-fragment COM, including
+# ST's bulky ~55-atom C18 side chain) as the leading suspect: forcing that
+# whole floppy group's COM into the contact zone likely forces the side
+# chain to compress toward the wall too, a steric penalty specific to this
+# choice of reaction coordinate. Restraining the backbone COM only removes
+# that coupling. Run for BOTH species (not just ST) to keep the two
+# pathways' results directly comparable -- MMA's small, rigid side chain
+# means it shouldn't matter much there, which is itself a useful check.
+# ---------------------------------------------------------------------------
+
+
+rule render_pmf_replica_free_bb_colvars_config:
+    input:
+        "lmp/pmf_replica_free_bb_colvars.inp.template",
+        inserted_data_path("{species}"),
+        relaxed_data_path("{species}"),
+        "results/segment_volume.yaml",
+    output:
+        f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_colvars.inp",
+    params:
+        backbone_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[0],
+        sidechain_atom_ids=lambda wc, input: pmf_orientation_params(wc.species)[1],
+        z_center=lambda wc, input: pmf_grid_window_params_bb(wc.species, int(wc.window)),
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        sample_every_steps=config["slab"]["pmf_sample_every_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule render_pmf_replica_free_bb_window_lmp:
+    input:
+        "lmp/pmf_replica_window.lmp.template",
+        LMP_COMMON_TEMPLATE,
+        inserted_data_path("{species}"),
+    output:
+        f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_window.lmp",
+    params:
+        n_org_types=lambda wc, input: n_org_types(inserted_data_path(wc.species)),
+        max_org_molid=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[0],
+        frag_molid_lo=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[1],
+        frag_molid_hi=lambda wc, input: insert_molid_info(inserted_data_path(wc.species))[2],
+        cutoff=config["slab"]["merge_cutoff_angstrom"],
+        kspace_accuracy=config["slab"]["merge_kspace_accuracy"],
+        timestep_fs=config["slab"]["merge_nvt_timestep_fs"],
+        temperature_K=config["temperature_K"],
+        # Distinct seed range -- clear of replica_free's (400000+), and
+        # every other pathway's per-window/replicate seeds.
+        velocity_seed=lambda wc: 500000 + int(wc.window),
+        read_data="relaxed.data",
+        colvars_config="pmf_replica_free_bb_colvars.inp",
+        output_prefix="pmf_replica_free_bb_window",
+        equilibration_steps=config["slab"]["pmf_replica_free_equilibration_steps"],
+        production_steps=config["slab"]["pmf_replica_free_production_steps"],
+        write_prefix="pmf_replica_free_bb_window_final",
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    localrule: True
+    script:
+        "../scripts/render_template.py"
+
+
+rule lmp_pmf_replica_free_bb_window:
+    input:
+        lmp=f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_window.lmp",
+        colvars_config=f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_colvars.inp",
+        data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        coeffs=f"{SLAB_RES}/{{species}}/merged_coeffs.lmp",
+    output:
+        traj=f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_window.colvars.traj",
+        data_out=f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_window_final.data",
+    params:
+        omp_threads=lambda wc, resources: resources.get("ompthreads", 1),
+    wildcard_constraints:
+        species="ST|MMA",
+        window=r"\d+",
+    shell:
+        'cd "$(dirname {input.lmp})" && '
+        'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
+        '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
+
+
+rule collect_pmf_replica_free_bb_traj:
+    """Concatenates all pmf_n_windows replica_free_bb windows' .colvars.traj
+    into one file, after discarding each window's own equilibration-phase
+    rows -- same convention as collect_pmf_replica_free_traj."""
+    input:
+        trajs=lambda wc: expand(
+            f"{SLAB_RES}/{{species}}/replica_free_bb/{{window}}/pmf_replica_free_bb_window.colvars.traj",
+            species=[wc.species],
+            window=range(config["slab"]["pmf_n_windows"]),
+        ),
+    output:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica_free_bb.colvars.traj",
+    params:
+        equilibration_steps=config["slab"]["pmf_replica_free_equilibration_steps"],
+    wildcard_constraints:
+        species="ST|MMA",
+    localrule: True
+    run:
+        header = None
+        with open(output.traj, "w") as out_fh:
+            for traj_path in input.trajs:
+                with open(traj_path) as fh:
+                    for line in fh:
+                        if line.startswith("#"):
+                            if header is None:
+                                header = line
+                                out_fh.write(line)
+                            continue
+                        if not line.strip():
+                            continue
+                        step = int(line.split()[0])
+                        if step < params.equilibration_steps:
+                            continue
+                        out_fh.write(line)
+
+
+rule compute_pmf_chis_replica_free_bb:
+    """Reuses compute_pmf_chis_replica_free.py UNCHANGED: that script's MBAR
+    1D reweight over z_frag doesn't care what atom group z_frag physically
+    is, only that it's a z-coordinate restrained by a harmonic bias with a
+    logged center -- exactly true here too, just with z_frag now the
+    backbone-only COM instead of the whole-fragment COM."""
+    input:
+        traj=f"{SLAB_RES}/{{species}}/pmf_replica_free_bb.colvars.traj",
+        box_data=f"{SLAB_RES}/{{species}}/relaxed.data",
+        hexadecane_density=f"{SLAB_RES}/{{species}}/hexadecane_density.profile",
+        segment_volume="results/segment_volume.yaml",
+    output:
+        chis=f"{SLAB_RES}/{{species}}/chis_pmf_replica_free_bb.yaml",
+        diagnostics=f"{SLAB_RES}/{{species}}/chis_pmf_replica_free_bb_diagnostics.yaml",
+    params:
+        n_sub_types=N_SUB_TYPES,
+        contact_width_a=config["slab"]["chis_contact_width_a"],
+        bulk_margin_a=config["slab"]["chis_bulk_margin_a"],
+        chis_discard_fraction=config["slab"]["chis_discard_fraction"],
+        spring_k=config["slab"]["pmf_spring_k_kcal_per_mol_A2"],
+        temperature_K=config["temperature_K"],
+    wildcard_constraints:
+        species="ST|MMA",
+    conda:
+        "../envs/analysis.yaml"
+    localrule: True
+    script:
+        "../scripts/compute_pmf_chis_replica_free.py"
+
+
+# ---------------------------------------------------------------------------
 # Pathway C ("jarzynski"): pmf_jarzynski_n_replicates INDEPENDENT reruns of
 # the SAME cheap single-sweep scan (different velocity seeds), analyzed
 # with pymbar.other_estimators.exp() on each replicate's total accumulated
@@ -984,21 +1184,24 @@ rule combine_chis_pmf:
 
 rule combine_chis_pmf_variants:
     """Side-by-side comparison of the baseline single-sweep PMF route
-    against all 4 alternative pathways (see the "Three parallel PMF-route
-    fixes" plan and its successor, "New PMF-route pathway: independent-
-    window replica dynamics with NO orientation restraint") --
+    against all 5 alternative pathways (see the "Three parallel PMF-route
+    fixes" plan and its successors, "New PMF-route pathway: independent-
+    window replica dynamics with NO orientation restraint" and the
+    backbone-anchored replica_free_bb pathway) --
     results/chis_pmf_comparison.yaml: {"baseline": {"A":.., "B":..},
     "longdwell": {...}, "replica": {...}, "jarzynski": {...},
-    "replica_free": {...}}. Deliberately separate from combine_chis_pmf
-    (which stays untouched as the single already-wired-up baseline
-    result) so this comparison rule can be added/removed without
-    disturbing anything that already depends on results/chis_pmf.yaml."""
+    "replica_free": {...}, "replica_free_bb": {...}}. Deliberately separate
+    from combine_chis_pmf (which stays untouched as the single already-
+    wired-up baseline result) so this comparison rule can be added/removed
+    without disturbing anything that already depends on
+    results/chis_pmf.yaml."""
     input:
         baseline=expand(f"{SLAB_RES}/{{species}}/chis_pmf.yaml", species=["ST", "MMA"]),
         longdwell=expand(f"{SLAB_RES}/{{species}}/chis_pmf_longdwell.yaml", species=["ST", "MMA"]),
         replica=expand(f"{SLAB_RES}/{{species}}/chis_pmf_replica.yaml", species=["ST", "MMA"]),
         jarzynski=expand(f"{SLAB_RES}/{{species}}/chis_pmf_jarzynski.yaml", species=["ST", "MMA"]),
         replica_free=expand(f"{SLAB_RES}/{{species}}/chis_pmf_replica_free.yaml", species=["ST", "MMA"]),
+        replica_free_bb=expand(f"{SLAB_RES}/{{species}}/chis_pmf_replica_free_bb.yaml", species=["ST", "MMA"]),
     output:
         comparison="results/chis_pmf_comparison.yaml",
     params:
@@ -1009,7 +1212,7 @@ rule combine_chis_pmf_variants:
 
         label = {"ST": "A", "MMA": "B"}
         comparison = {}
-        for variant in ["baseline", "longdwell", "replica", "jarzynski", "replica_free"]:
+        for variant in ["baseline", "longdwell", "replica", "jarzynski", "replica_free", "replica_free_bb"]:
             paths = getattr(input, variant)
             values = {}
             for species, chis_path in zip(params.species, paths):

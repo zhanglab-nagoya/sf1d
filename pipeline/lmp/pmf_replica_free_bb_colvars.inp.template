@@ -1,0 +1,56 @@
+# Colvars configuration for ONE independently-equilibrated window of the
+# "replica_free_bb" pathway (rules/step2_pmf.smk's
+# lmp_pmf_replica_free_bb_window) -- same independent-window, no-orientation-
+# bias architecture as replica_free (lmp/pmf_replica_orientfree_colvars.inp.
+# template), with ONE change: `z_frag`'s `main` group here is the fragment's
+# BACKBONE atoms only (params.backbone_atom_ids), not the whole fragment
+# (params.frag_atom_lo-frag_atom_hi). replica_free's own clean MBAR
+# diagnostics (healthy overlap, smooth monotonic free-energy profile) ruled
+# out sampling failure as the cause of PAMA ST's still-implausible chis_x_pmf
+# there, leaving the z_frag colvar's definition itself as the leading
+# suspect: restraining the COM of ST's whole 74-atom fragment (including its
+# ~55-atom C18 side chain) forces that bulky, floppy tail to compress toward
+# the wall just to keep the whole-molecule COM at each window's target z --
+# a steric penalty baked into the choice of reaction coordinate, not the
+# physical adsorption process. Restraining the backbone COM only removes
+# that: the side chain is free to adopt whatever conformation it likes while
+# only the backbone is walked toward the surface. `orient` is still defined
+# and logged (no change there), still carries no bias.
+
+colvarsTrajFrequency    {{ params.sample_every_steps }}
+
+colvar {
+    name z_frag
+    distanceZ {
+        main {
+            atomNumbers {{ params.backbone_atom_ids }}
+        }
+        ref {
+            dummyAtom (0.0, 0.0, 0.0)
+        }
+        axis (0.0, 0.0, 1.0)
+        forceNoPBC yes
+    }
+}
+
+colvar {
+    name orient
+    distanceZ {
+        main {
+            atomNumbers {{ params.sidechain_atom_ids }}
+        }
+        ref {
+            atomNumbers {{ params.backbone_atom_ids }}
+        }
+        axis (0.0, 0.0, 1.0)
+        forceNoPBC yes
+    }
+}
+
+harmonic {
+    name            us_window
+    colvars         z_frag
+    centers         {{ params.z_center }}
+    forceConstant   {{ params.spring_k }}
+    outputCenters   on
+}
