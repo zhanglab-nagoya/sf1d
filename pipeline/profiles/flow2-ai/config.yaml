@@ -42,12 +42,15 @@ use-envmodules: False
 
 # Only the real GROMACS/LAMMPS dynamics rules go through PBS; everything
 # else (build_itp_oligomer, bulk_itp_hex, bulk_top, bulk_pack,
-# segment_volume, vacuum_ref, solubility_chi, sf1d_predict) is marked
+# segment_volume, vacuum_single_raw, vacuum_single_raw_hex,
+# vacuum_potential_ensemble, solubility_chi, solubility_chi_sweep,
+# combine_chi_oligomer_length_sweep, sf1d_predict) is marked
 # `localrule: True` in the .smk files themselves and runs directly on the
 # login node -- mirrors the "render_*/copy_* are localrule: True" convention
 # in ../../../2026-10-28-generate-aa-pama/workflow/profiles/{isys,rccs}.
-# bulk_density (gmx energy, cheap but needs the gromacs module) is kept as a
-# tiny PBS job rather than local, so it doesn't need gmx_mpi loaded
+# bulk_density/bulk_potential/vacuum_potential (gmx energy, cheap but needs
+# the gromacs module) and vacuum_box (gmx editconf, same reason) are kept
+# as tiny PBS jobs rather than local, so none of them need gmx_mpi loaded
 # interactively in the login shell.
 default-resources:
   - queue="t1-share"
@@ -83,6 +86,53 @@ set-resources:
     nnumas: 1
     ompthreads: 48
     time: "04:00:00"   # config.yaml bulk.npt_ps = 500 ps
+
+  # bulk_squeeze/bulk_potential predate this profile's set-resources list
+  # (never sized here before, so they fell back to default-resources) --
+  # sized now (2026-12-07) only because the oligomer-length-sweep/vacuum-
+  # ensemble regeneration below is about to actually run bulk_squeeze for
+  # the first time through this profile; same unbenchmarked-placeholder
+  # caveat as the other bulk_* entries above.
+  bulk_squeeze:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 48
+    time: "02:00:00"   # config.yaml bulk.squeeze_ps = 300 ps
+  bulk_potential:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 4
+    time: "00:10:00"   # just `echo Potential | gmx energy`, no dynamics
+
+  # Vacuum-reference ensemble (Part B, ported from 2026-10-29-sf1d
+  # 2026-12-07 along with the rest of this profile's new entries below):
+  # single-molecule systems, much smaller/faster than the bulk_* multi-
+  # hundred-molecule boxes above -- sized down accordingly, but still
+  # unbenchmarked placeholders like everything else in this file.
+  vacuum_single_em:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 8
+    time: "00:15:00"
+  vacuum_box:
+    # Pure Python (box/pull-target sizing) plus one quick `gmx editconf`
+    # on a single molecule -- NOT localrule (unlike vacuum_single_raw/
+    # vacuum_single_raw_hex) specifically to avoid needing gmx_mpi on the
+    # login node; kept as a minimal PBS job instead.
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 2
+    time: "00:10:00"
+  vacuum_nvt:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 4
+    time: "00:30:00"   # config.yaml bulk.vacuum_nvt_ps = 100 ps, single molecule
+  vacuum_potential:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 4
+    time: "00:10:00"   # just `echo Potential | gmx energy`, no dynamics
 
   # Step 2 chis stages 4+5 (rules/step2_equilibrate.smk): the merged
   # substrate/liquid slab (~23.5k atoms -- NOT the full standalone

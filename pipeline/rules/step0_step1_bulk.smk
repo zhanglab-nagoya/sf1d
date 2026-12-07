@@ -338,6 +338,7 @@ rule bulk_pack:
         n_oligo=r"\d+",
     conda:
         "../envs/polyply.yaml"
+    localrule: True
     params:
         n_chains=lambda wc: bulk_n_chains(wc.species, wc.n_oligo),
         target_density=lambda wc: config["bulk"]["target_density_kg_per_m3"][wc.species],
