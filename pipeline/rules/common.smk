@@ -12,8 +12,32 @@ N_OLIGO = config["bulk"]["oligomer_length"]
 BULK_SPECIES = ["HEX", "ST", "MMA"]
 
 
-def molname(species):
-    return "HEX" if species == "HEX" else f"{species}{N_OLIGO}"
+def molname(species, n_oligo=N_OLIGO):
+    """n_oligo is ignored for HEX (no oligomer-length concept for the
+    solvent) -- callers pass whatever n_oligo wildcard they have in hand;
+    HEX's own chain is only ever actually built at n_oligo=N_OLIGO (10),
+    since nothing requests it at any other value."""
+    return "HEX" if species == "HEX" else f"{species}{n_oligo}"
+
+
+def vacuum_n_replicates(n_oligo):
+    """vacuum_replicates (the full ensemble size) at the production
+    oligomer length N_OLIGO; the sweep's own (lower) oligomer_length_sweep.
+    replicates everywhere else -- see config.yaml's 2026-12-07 comments on
+    both keys."""
+    if int(n_oligo) == N_OLIGO:
+        return config["bulk"]["vacuum_replicates"]
+    return config["bulk"]["oligomer_length_sweep"]["replicates"]
+
+
+def bulk_n_chains(species, n_oligo):
+    """Target chain count for bulk_top/bulk_pack. HEX has no oligomer-length
+    axis (bulk.n_chains.HEX, fixed); ST/MMA are keyed by n_oligo (
+    bulk.oligomer_length_sweep.n_chains, which also carries today's
+    production n_oligo=10 entry -- see config.yaml's 2026-12-07 comment)."""
+    if species == "HEX":
+        return config["bulk"]["n_chains"]["HEX"]
+    return config["bulk"]["oligomer_length_sweep"]["n_chains"][species][int(n_oligo)]
 
 
 def render_mdp(template_path, out_path, **fmt):

@@ -32,7 +32,7 @@ ref_t       = {temperature_K}
 
 gen_vel     = yes
 gen_temp    = {temperature_K}
-gen_seed    = -1
+gen_seed    = {gen_seed}
 
 nstxout     = 0
 nstvout     = 0

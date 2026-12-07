@@ -49,7 +49,7 @@ def main():
     n_oligo = snakemake.params.n_oligo
 
     density = {
-        sp: read_xvg_density(f"results/bulk/{sp}/density.xvg")
+        sp: read_xvg_density(f"results/bulk/{sp}/{n_oligo}/density.xvg")
         for sp in snakemake.params.species
     }
 

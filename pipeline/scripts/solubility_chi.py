@@ -12,12 +12,29 @@ route) for the derivation this implements:
                                                        segment volume from
                                                        step 0]
 
-U_vac,x is the single-molecule vacuum-reference potential energy (rules
-vacuum_em/vacuum_nvt); U_liq,x is the per-molecule potential energy in the
+U_vac,x is the vacuum-reference ensemble's mean potential energy (rules
+vacuum_single_raw..vacuum_potential_ensemble, 2026-12-07 -- previously a
+single vacuum_nvt run); U_liq,x is the per-molecule potential energy in the
 melt (rule bulk_potential, same NPT production window as bulk_density).
-CED is an intensive quantity -- using the whole ST10/MMA10 oligomer as the
-"molecule" (rather than per repeat-unit) gives the same delta_x as long as
-U and V are both computed per-oligomer, which is what happens here.
+CED is an intensive quantity -- using the whole oligomer as the "molecule"
+(rather than per repeat-unit) gives the same delta_x as long as U and V are
+both computed per-oligomer, which is what happens here.
+
+Shared by two rules (2026-12-07): `solubility_chi` (production, pinned to
+n_oligo=N_OLIGO, params.species=["HEX","ST","MMA"], emits the legacy flat
+chi_AS/chi_BS keys for backward compatibility) and `solubility_chi_sweep`
+(one oligomer length at a time, params.species=["HEX", <ST or MMA>]) -- so
+chi/delta are computed generically per non-HEX species in params.species
+rather than hardcoding "ST"/"MMA" lookups. Density is read directly from
+each species' own density.xvg (NOT segment_volume.yaml's density fields,
+which are pinned to the production n_oligo=N_OLIGO and would be wrong for
+a swept length's own melt).
+
+Ported from 2026-10-29-sf1d on 2026-12-07 for this branch's updated PAMA
+monomer parameters (origin/main's 0c95c99/b3fca9f) -- the module docstring
+in rules/step0_step1_bulk.smk carries the OTHER checkout's pre-update
+numbers; this repo's own results/chi.yaml needs regenerating from scratch
+through the ported rule chain before trusting a specific value here.
 
 Run as a snakemake `script:` -- `snakemake` is injected (input/output/params).
 """
@@ -83,31 +100,29 @@ def main():
     with open(snakemake.input.segment_volume) as fh:
         seg_vol = yaml.safe_load(fh)
 
-    density_key = {
-        "HEX": "hexadecane_density_kg_per_m3",
-        "ST": "ST_oligomer_density_kg_per_m3",
-        "MMA": "MMA_oligomer_density_kg_per_m3",
-    }
-
     delta = {}  # Hildebrand solubility parameter, Pa^0.5
     ced = {}  # cohesive energy density, J/m^3
     details = {}
-    for sp, top_path, itp_path, liq_path, vac_path in zip(
+    for sp, top_path, itp_path, liq_path, vac_ensemble_path, density_path in zip(
         species,
         snakemake.input.topol,
         snakemake.input.itp,
         snakemake.input.liquid_potential,
-        snakemake.input.vacuum_potential,
+        snakemake.input.vacuum_potential_ensemble,
+        snakemake.input.density,
     ):
         n_chains = parse_n_chains(top_path)
         M = itp_molar_mass(itp_path)  # g/mol, whole oligomer/HEX molecule
-        density = seg_vol[density_key[sp]]  # kg/m^3
+        density = read_xvg_avg(density_path)  # kg/m^3, this species' OWN melt
 
         v_molar = (M * 1e-3) / density  # m^3/mol
 
         u_liq_total = read_xvg_avg(liq_path)  # kJ/mol, whole box
         u_liq_per_mol = u_liq_total / n_chains  # kJ/mol, per molecule
-        u_vac = read_xvg_avg(vac_path)  # kJ/mol, n=1
+
+        with open(vac_ensemble_path) as fh:
+            vac_ensemble = yaml.safe_load(fh)
+        u_vac = vac_ensemble["mean_kJ_per_mol"]  # kJ/mol, n=1, ensemble mean
 
         delta_e_coh = (u_vac - u_liq_per_mol) * 1000.0  # J/mol
         if delta_e_coh <= 0:
@@ -128,6 +143,8 @@ def main():
             "density_kg_per_m3": density,
             "liquid_potential_kJ_per_mol": u_liq_per_mol,
             "vacuum_potential_kJ_per_mol": u_vac,
+            "vacuum_potential_sem_kJ_per_mol": vac_ensemble["sem_kJ_per_mol"],
+            "vacuum_potential_ensemble_n": vac_ensemble["n"],
             "ced_J_per_m3": ced[sp],
             "delta_MPa0.5": delta[sp] / 1000.0,
         }
@@ -135,16 +152,26 @@ def main():
     a3_nm3 = seg_vol["a3_nm3"]
     v_ref = a3_nm3 * 1e-27 * N_A  # m^3/mol, the solvent-sized lattice segment
 
-    chi_as = v_ref * (delta["ST"] - delta["HEX"]) ** 2 / (R * T)
-    chi_bs = v_ref * (delta["MMA"] - delta["HEX"]) ** 2 / (R * T)
+    chi = {
+        sp: v_ref * (delta[sp] - delta["HEX"]) ** 2 / (R * T)
+        for sp in species
+        if sp != "HEX"
+    }
 
     result = {
-        "chi_AS": chi_as,
-        "chi_BS": chi_bs,
+        "chi": chi,
         "temperature_K": T,
         "v_ref_m3_per_mol": v_ref,
         "species": details,
     }
+    # Legacy flat keys, only when both ST and MMA are present (the
+    # production solubility_chi call) -- solubility_chi_sweep's one-
+    # non-HEX-species-at-a-time calls don't get these, since they'd be
+    # half-missing and today's results/chi.yaml format must stay exact.
+    if "ST" in chi:
+        result["chi_AS"] = chi["ST"]
+    if "MMA" in chi:
+        result["chi_BS"] = chi["MMA"]
 
     with open(snakemake.output[0], "w") as fh:
         yaml.safe_dump(result, fh, sort_keys=False)

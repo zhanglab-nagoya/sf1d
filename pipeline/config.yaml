@@ -14,48 +14,69 @@ pressure_bar: 1.0
 bulk:
   oligomer_length: 10
   n_chains:
-    HEX: 500 # hexadecane "melt" = the pure solvent itself
-    ST: 40
-    MMA: 60
-  # box_nm needs margin for two separate reasons, both confirmed live
-  # 2026-11-04: (1) it must exceed the real liquid volume at realistic
-  # density for every species sharing this one box size (NPT then
-  # compresses down) -- [6,6,6] (216 nm^3) was actually *smaller* than real
-  # hexadecane (500 chains @ ~0.77 g/cm^3 needs ~244 nm^3) or ST10 melt
-  # (40 chains @ ~0.9 g/cm^3 needs ~251 nm^3). (2) separately, bulk_pack's
-  # packer (see its docstring) needs real spare room to place ST10's long,
-  # floppy C18 tail without exhausting its iteration budget -- at 7.5 nm
-  # (422 nm^3, ~1.7x ST10's needed volume) gmx insert-molecules (since
-  # replaced by packmol) reliably placed only 20-34 of 40 ST10 copies even
-  # at -try 5000; 10 nm (1000 nm^3, ~4x margin) reliably placed all 40.
-  box_nm: [10.0, 10.0, 10.0]
+    HEX: 500 # hexadecane "melt" = the pure solvent itself -- no oligomer_length
+             # concept, so stays its own fixed entry. ST/MMA's per-length chain
+             # counts moved into oligomer_length_sweep.n_chains below (2026-12-07),
+             # since bulk_top/bulk_pack now key on n_oligo for every length,
+             # including the n_oligo=10 production point.
+  # box_nm (the old fixed [10,10,10] box, oversized for packmol's placement
+  # budget) is RETIRED as of this fix -- verification run 2026-12-07 on the
+  # known-good n_oligo=10 case showed polyply's -box-only melt generation
+  # into that same oversized box does NOT reach the old packmol-built
+  # density within squeeze_ps=150/npt_ps=300: ST10 plateaued at only
+  # ~799 kg/m^3 (vs. 862.9 kg/m^3 packmol-built) with NPT pressure still
+  # drifting more negative window over window (-0.27 -> -6.8 -> -7.2 bar
+  # across three 100 ps blocks, not stabilizing) -- confirmed visually too
+  # (OVITO: large persistent holes in the melt). Diagnosis: polyply's
+  # random-walk placement starts from something much closer to a
+  # disconnected, gas-like arrangement than packmol's optimization-packed
+  # one, so the squeeze/NPT budget tuned around packmol's near-dense
+  # starting point was nowhere near enough to close the resulting voids.
+  # Fix (not yet re-verified -- same gate applies again before trusting
+  # this on the sweep lengths): bulk_pack now sizes ITS OWN per-species box
+  # from n_chains/molar mass/target_density_kg_per_m3 directly (see its
+  # rule docstring), with bulk_pack_volume_margin below as the only slack,
+  # instead of sharing one oversized box across all three species.
+  bulk_pack_volume_margin: 1.3 # extra volume over the literal target-density
+  # box, so polyply's random walk still has some room to work (an exactly-
+  # at-density box risks gen_coords failing to place every molecule at
+  # all, not just packing loosely) -- not yet tuned/scanned, a starting
+  # guess well short of the old box_nm's ~4x oversize.
+  target_density_kg_per_m3:
+    HEX: 770
+    ST: 900
+    MMA: 1050
+  polyply_max_iter: 1000
+  polyply_max_iter_random: 2000
   em_nsteps: 20000 # emtol=100 needed ~7600 steps for MMA's 9480-atom box; padded for margin
   nvt_ps: 100
   # Going straight from the loosely-packed box0.gro to a normal ref_p=1 bar
   # NPT doesn't work -- confirmed live 2026-11-05: density crept up barely
   # linearly (HEX: 188->218 kg/m^3 over 500 ps, nowhere near the real
   # ~770), because the barostat's response is proportional to (ref_p -
-  # instantaneous pressure), and this deliberately loose box (see box_nm
-  # above) starts out near-vacuum-dilute with only a small, slowly-varying
-  # pressure to drive against. bulk_squeeze runs first, at a much higher
-  # ref_p, to get a large driving force instead -- confirmed live for both
-  # HEX and ST10: density reaches/overshoots the real target within
-  # ~100-150 ps, fully stable (zero LINCS warnings). squeeze_ps=150 gives
-  # that margin. The overshoot is harmless and expected (higher pressure =>
-  # higher equilibrium density); bulk_npt then switches back to ref_p=1 bar
-  # and relaxes the small excess quickly (confirmed: HEX dropped from the
-  # squeeze's ~790 kg/m^3 to a stable ~748 kg/m^3 plateau within ~30 ps).
-  squeeze_pressure_bar: 500
-  squeeze_ps: 150
+  # instantaneous pressure), and a deliberately loose box starts out
+  # near-vacuum-dilute with only a small, slowly-varying pressure to drive
+  # against. bulk_squeeze runs first, at a much higher ref_p, to get a
+  # large driving force instead -- confirmed live for both HEX and
+  # packmol-built ST10 (pre-2026-12-07 polyply switch): density
+  # reaches/overshoots the real target within ~100-150 ps, fully stable
+  # (zero LINCS warnings) -- squeeze_pressure_bar/squeeze_ps raised further
+  # below (750 bar / 300 ps, was 500/150) specifically because that margin
+  # was NOT enough for polyply's much-further-from-dense starting point
+  # (see box_nm's retirement note above); not yet re-confirmed this is
+  # enough either -- same verification gate applies again.
+  squeeze_pressure_bar: 750
+  squeeze_ps: 300
   # npt_discard_ps is the equilibration part of the npt_ps run (relaxing
   # the squeeze-phase overshoot back to the real ref_p=1 bar density) that
   # bulk_density skips over via `gmx energy -b` -- only [npt_discard_ps,
-  # npt_ps] is averaged for the reported density. 100 ps of discard plus
-  # 200 ps of production is generous given the ~30 ps relaxation observed
-  # live for HEX; the margin covers ST/MMA potentially being slower to
-  # settle (longer, floppier chains).
-  npt_ps: 300
-  npt_discard_ps: 100
+  # npt_ps] is averaged for the reported density. Both raised alongside
+  # squeeze_ps above (npt_ps 300->450, npt_discard_ps 100->150, same
+  # 300 ps production window as before) for the same reason: more margin
+  # for polyply's melt to actually reach a stable plateau, not just more
+  # margin for ST/MMA's floppier chains as originally reasoned.
+  npt_ps: 450
+  npt_discard_ps: 150
   # Vacuum single-molecule reference (for the cohesive-energy-density split
   # in scripts/solubility_chi.py). Reuses mdp/nvt.mdp verbatim (same PME,
   # same 1.1 nm cutoffs as the liquid-phase runs) on the single EM'd
@@ -86,6 +107,33 @@ bulk:
   # revisit if the resulting chi_BS still looks suspect.
   vacuum_extend_fraction: 0.85
   vacuum_pull_k_kj_per_mol_nm2: 500.0
+  # Vacuum-reference ensemble (2026-12-07): a single 100 ps vacuum_nvt from
+  # one fixed starting conformation risks sampling just one torsional
+  # basin. vacuum_replicates independent builds (fresh polyply gen_coords
+  # each time, not just a different velocity seed -- see vacuum_single_raw's
+  # docstring) + independent thermalization give an ensemble mean/SEM
+  # instead of a single-trajectory point estimate. gen_seed is explicit
+  # (vacuum_seed_base + replicate index) for reproducible velocity draws,
+  # mirroring rules/step2_pmf.smk's jarzynski replicate-seed convention --
+  # even though polyply's own starting geometry isn't reproducible this way
+  # (it exposes no seed flag).
+  vacuum_replicates: 10
+  vacuum_seed_base: 100000
+  # Oligomer-length sweep (2026-12-07): tests whether chi_AS/chi_BS are
+  # still drifting with chain length at n=10 or have converged -- see
+  # rules/step0_step1_bulk.smk's solubility_chi_sweep docstring. n_chains
+  # per length is a first guess (~1/n_oligo scaling to hold total polymer
+  # mass per box roughly constant at the already-validated n_oligo=10
+  # values, 40/60); expect this to need iteration once actually run.
+  # replicates is the vacuum-ensemble size PER SWEEP POINT, kept low to
+  # bound cost -- the n_oligo=10 point reuses the full vacuum_replicates
+  # ensemble above rather than re-running at this lower count.
+  oligomer_length_sweep:
+    lengths: [5, 10, 15, 20]
+    n_chains:
+      ST: {5: 80, 10: 40, 15: 27, 20: 20}
+      MMA: {5: 120, 10: 60, 15: 40, 20: 30}
+    replicates: 1
 
 # Step 2: dilute slab adsorption near the Fe2O3 substrate (LAMMPS).
 # The dilute-adsorption rules themselves are not implemented yet -- see
