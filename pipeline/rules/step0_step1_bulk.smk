@@ -423,7 +423,11 @@ rule bulk_pack_hex:
         gro=f"{RES}/HEX/{{n_oligo}}/box0.gro",
     wildcard_constraints:
         n_oligo=r"\d+",
-    localrule: True
+    # NOT localrule (unlike bulk_pack/single_mol_raw_hex), for the same reason
+    # bulk_density/bulk_potential/vacuum_box aren't: it calls gmx_mpi, which is
+    # only on PATH via pbs-jobscript.sh's module load, not in the login shell
+    # that runs localrules directly. Confirmed live on flow2-ai (2026-12-08):
+    # "gmx_mpi: command not found" when this was still localrule: True.
     params:
         n_chains=lambda wc: bulk_n_chains("HEX", wc.n_oligo),
         target_density=config["bulk"]["target_density_kg_per_m3"]["HEX"],

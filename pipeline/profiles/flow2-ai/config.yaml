@@ -66,6 +66,20 @@ set-resources:
     ompthreads: 4
     time: "00:10:00"
 
+  # HEX-only packmol fallback (2026-12-08, see bulk_pack_hex's own docstring):
+  # two quick `gmx_mpi editconf` PDB round-trips plus one packmol optimization
+  # pack -- NOT localrule for the same gmx_mpi-needs-the-module reason as
+  # bulk_density/vacuum_box above (confirmed live: "gmx_mpi: command not
+  # found" when this was still localrule: True). ~6s locally for HEX's
+  # 500-molecule box; padded generously since packmol's GENCAN optimizer can
+  # occasionally need more iterations (see the STOP-173 tolerance in the
+  # rule itself).
+  bulk_pack_hex:
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 4
+    time: "00:15:00"
+
   # Systems here are the step0/step1 bulk liquid/melt boxes (config.yaml's
   # bulk.box_nm, generous 6x6x6 nm, a few hundred to ~1k molecules) -- NOT
   # the full Fe2O3-substrate slab systems. Walltimes below are placeholders,
