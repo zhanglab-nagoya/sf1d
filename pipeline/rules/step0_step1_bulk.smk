@@ -428,6 +428,8 @@ rule bulk_pack_hex:
     # only on PATH via pbs-jobscript.sh's module load, not in the login shell
     # that runs localrules directly. Confirmed live on flow2-ai (2026-12-08):
     # "gmx_mpi: command not found" when this was still localrule: True.
+    conda:
+        "../envs/packmol.yaml"
     params:
         n_chains=lambda wc: bulk_n_chains("HEX", wc.n_oligo),
         target_density=config["bulk"]["target_density_kg_per_m3"]["HEX"],
@@ -460,29 +462,35 @@ rule bulk_pack_hex:
             )
             fh.write("end structure\n")
 
-        with open(params.inp_file) as fh:
-            result = subprocess.run(["packmol"], stdin=fh)
-
         pdb_for_editconf = params.packed_pdb
-        if result.returncode == 173:
-            forced_pdb_raw = str(params.packed_pdb) + "_FORCED"
-            forced_pdb = str(params.packed_pdb).replace(".pdb", "_forced.pdb")
-            shutil.copyfile(forced_pdb_raw, forced_pdb)
-            print(
-                f"bulk_pack_hex: packmol ended without perfect packing (STOP 173) "
-                f"-- using its box-constraint-forced best-effort solution "
-                f"{forced_pdb_raw} (copied to {forced_pdb} for gmx) instead of "
-                f"{params.packed_pdb}; bulk_em resolves the residual overlaps "
-                "from here.",
-                file=sys.stderr,
-            )
-            pdb_for_editconf = forced_pdb
-        elif result.returncode != 0:
-            raise RuntimeError(
-                f"packmol failed with exit code {result.returncode} "
-                f"(not the tolerated STOP-173 'imperfect packing' case) -- see "
-                f"{params.inp_file} and the console output above."
-            )
+        try:
+            # shell() (not subprocess.run) so snakemake's own conda-env
+            # activation for this rule actually applies to packmol -- a bare
+            # subprocess.run call bypasses it and picks up whatever's on
+            # PATH outside the env (confirmed live on flow2-ai: "packmol: No
+            # such file or directory" with the subprocess.run version, even
+            # though packmol was installed into the right conda env).
+            shell("packmol < {params.inp_file}")
+        except subprocess.CalledProcessError as e:
+            if e.returncode == 173:
+                forced_pdb_raw = str(params.packed_pdb) + "_FORCED"
+                forced_pdb = str(params.packed_pdb).replace(".pdb", "_forced.pdb")
+                shutil.copyfile(forced_pdb_raw, forced_pdb)
+                print(
+                    f"bulk_pack_hex: packmol ended without perfect packing "
+                    f"(STOP 173) -- using its box-constraint-forced "
+                    f"best-effort solution {forced_pdb_raw} (copied to "
+                    f"{forced_pdb} for gmx) instead of {params.packed_pdb}; "
+                    "bulk_em resolves the residual overlaps from here.",
+                    file=sys.stderr,
+                )
+                pdb_for_editconf = forced_pdb
+            else:
+                raise RuntimeError(
+                    f"packmol failed with exit code {e.returncode} (not the "
+                    f"tolerated STOP-173 'imperfect packing' case) -- see "
+                    f"{params.inp_file} and the console output above."
+                ) from e
 
         shell(
             "gmx_mpi editconf -f {pdb_for_editconf} -o {output.gro} "

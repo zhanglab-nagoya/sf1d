@@ -1,0 +1,5 @@
+name: packmol
+channels:
+  - conda-forge
+dependencies:
+  - packmol
