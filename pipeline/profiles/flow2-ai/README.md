@@ -88,6 +88,14 @@ tail -f logs/bulk_npt/*.out
   Fe2O3 substrate), so a shared, cheap queue is the right tier; see
   flow2-ai's own `~/CLAUDE.md` §7 for the points-accounting rates that make
   exclusive-node queues much more expensive for jobs this small.
+- **Compute nodes need `miniforge3` loaded too** (2026-12-08,
+  `pbs-jobscript.sh`), not just the login node: any PBS-submitted rule using
+  `--software-deployment-method conda` (a per-rule `conda:` env, e.g.
+  `bulk_pack_hex`'s `envs/packmol.yaml`) needs `conda` on PATH on the
+  compute node, since snakemake's remote-job wrapper itself calls
+  `conda info`/`conda create`/`conda activate` there. Confirmed live:
+  "conda: command not found" the first time a conda-deployed rule ran as a
+  real PBS job rather than `localrule`.
 - **Walltimes are unbenchmarked placeholders** (same caveat as
   `../../README.md` for the box sizes/run lengths themselves) — pad them if
   a real run gets killed; `status.sh`/`qstat -f <id>` reports `Exit_status`

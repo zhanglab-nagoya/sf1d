@@ -11,6 +11,15 @@
 # and keeps every rule's shell block free of site-specific module names.
 # gromacs and lammps both need oneapi+impi loaded first (`show_module -k
 # gromacs|lammps` on flow2-ai).
+#
+# miniforge3 is loaded too (2026-12-08, bulk_pack_hex): any rule using
+# --software-deployment-method conda (a per-rule conda: env, e.g.
+# envs/packmol.yaml) needs `conda` itself on PATH on the COMPUTE node, not
+# just the login node where the orchestrator runs -- snakemake's remote-job
+# wrapper calls `conda info`/`conda create`/`conda activate` on this end too.
+# Confirmed live on flow2-ai: "conda: command not found" / "Error running
+# conda info" the first time a conda-deployed rule (bulk_pack_hex) ran as a
+# real PBS job rather than localrule.
 
 echo " "
 echo "### PBS job environment:"
@@ -31,6 +40,8 @@ echo " "
 module purge
 module load oneapi impi
 module load gromacs lammps
+module load miniforge3
+source "$MINIFORGE3_DIR/etc/profile.d/conda.sh"
 module list
 
 echo " "
