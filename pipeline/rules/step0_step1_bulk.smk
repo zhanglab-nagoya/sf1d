@@ -65,6 +65,26 @@ full-chain MD comparison before trusting them in isolation.
 RES = "results/bulk"
 
 
+def itp_molar_mass(itp_path):
+    """Sum of [ atoms ] masses (column 8) from a GROMACS .itp -- used by
+    bulk_pack/bulk_pack_hex to size each species' melt box from
+    n_chains x molar_mass / target_density."""
+    mass = 0.0
+    in_atoms = False
+    with open(itp_path) as fh:
+        for line in fh:
+            s = line.strip()
+            if s.startswith("["):
+                in_atoms = s.lower().startswith("[ atoms")
+                continue
+            if not in_atoms or not s or s.startswith(";"):
+                continue
+            fields = s.split()
+            if len(fields) >= 8:
+                mass += float(fields[7])
+    return mass
+
+
 rule build_itp_oligomer:
     """Capped ST/MMA oligomer topology via polyply gen_params. n_oligo
     wildcard added 2026-12-07 for the oligomer-length sweep (see
@@ -328,13 +348,27 @@ rule bulk_pack:
       the rest. That packmol-specific fallback is dropped here along with
       packmol itself; if polyply's per-residue growth has an analogous
       failure mode on this monomer set, it will need its own, unrelated
-      fix -- not a reason to assume the STOP-173 fix still applies."""
+      fix -- not a reason to assume the STOP-173 fix still applies.
+
+    ST/MMA only (2026-12-08): confirmed live on flow2-ai that HEX fails
+    this exact VERIFY gate -- bulk_em's plain SD on HEX's polyply-packed
+    box0.gro (500 molecules, margin 1.3x) stalled at machine precision in
+    11 steps with Fmax=inf (atoms overlapping badly enough SD can't make
+    any progress, potential energy 4.6e19 kJ/mol), which bulk_em's exit
+    code doesn't catch (GROMACS treats stalled-but-terminated SD as a
+    normal run) -- the garbage em.gro then correctly aborted bulk_nvt's own
+    sanity check (1.1e19 kJ/mol at step 0). ST10/MMA10 did NOT hit this
+    with the same margin, so it's specific to HEX's own packing, not a
+    general problem with the margin value -- reverted to the packmol path
+    (see bulk_pack_hex below) for HEX only rather than chase a margin that
+    works for all three."""
     input:
         top=f"{RES}/{{species}}/{{n_oligo}}/topol.top",
         itp=lambda wc: f"{RES}/{wc.species}/{wc.n_oligo}/{molname(wc.species, wc.n_oligo)}.itp",
     output:
         gro=f"{RES}/{{species}}/{{n_oligo}}/box0.gro",
     wildcard_constraints:
+        species="ST|MMA",
         n_oligo=r"\d+",
     conda:
         "../envs/polyply.yaml"
@@ -348,22 +382,6 @@ rule bulk_pack:
     run:
         N_A = 6.02214076e23  # 1/mol
 
-        def itp_molar_mass(itp_path):
-            mass = 0.0
-            in_atoms = False
-            with open(itp_path) as fh:
-                for line in fh:
-                    s = line.strip()
-                    if s.startswith("["):
-                        in_atoms = s.lower().startswith("[ atoms")
-                        continue
-                    if not in_atoms or not s or s.startswith(";"):
-                        continue
-                    fields = s.split()
-                    if len(fields) >= 8:
-                        mass += float(fields[7])
-            return mass
-
         molar_mass_g_per_mol = itp_molar_mass(input.itp)
         mass_kg = params.n_chains * molar_mass_g_per_mol * 1e-3 / N_A
         volume_nm3 = mass_kg / params.target_density * 1e27
@@ -373,6 +391,98 @@ rule bulk_pack:
             "polyply gen_coords -p {input.top} -o {output.gro} "
             "-box {edge_nm} {edge_nm} {edge_nm} "
             "-mi {params.mi} -mir {params.mir}"
+        )
+
+
+rule bulk_pack_hex:
+    """HEX-only fallback to packmol (2026-12-08), reinstating the pre-
+    2026-12-07 approach for this one species -- see bulk_pack's own
+    "ST/MMA only" note above for why: polyply's -box random-walk placement
+    leaves HEX's 500-molecule box too overlapped for plain SD-EM to
+    resolve, even though the same margin works fine for ST10/MMA10.
+    packmol instead optimization-packs copies of single_mol_em's already-
+    EM'd, non-overlapping single-molecule conformer, via a PDB round-trip
+    (packmol doesn't read/write .gro).
+
+    Box margin here (bulk_pack_packmol_volume_margin, ~4x the literal
+    target-density volume) deliberately mirrors the old shared
+    box_nm=[10,10,10] this pipeline used everywhere before 2026-12-07's
+    polyply switch -- that size is what packmol was actually proven
+    against (see the pre-2026-12-07 git history), not
+    bulk_pack_volume_margin's 1.3x, which is tuned for polyply's different
+    (and, for HEX, apparently worse) placement algorithm.
+
+    Tolerates packmol's own STOP 173 ("ended without perfect packing"),
+    same as the b3fca9f fix bulk_pack's docstring describes -- GENCAN's
+    starting point is random and unseeded, so this can recur for any
+    species/box, not just ST10 under the updated PAMA parameters."""
+    input:
+        gro=f"{RES}/HEX/{{n_oligo}}/single_em.gro",
+        itp=f"{RES}/HEX/{{n_oligo}}/HEX.itp",
+    output:
+        gro=f"{RES}/HEX/{{n_oligo}}/box0.gro",
+    wildcard_constraints:
+        n_oligo=r"\d+",
+    localrule: True
+    params:
+        n_chains=lambda wc: bulk_n_chains("HEX", wc.n_oligo),
+        target_density=config["bulk"]["target_density_kg_per_m3"]["HEX"],
+        margin=config["bulk"]["bulk_pack_packmol_volume_margin"],
+        pdb_in=f"{RES}/HEX/{{n_oligo}}/single_em.pdb",
+        packed_pdb=f"{RES}/HEX/{{n_oligo}}/packed.pdb",
+        inp_file=f"{RES}/HEX/{{n_oligo}}/packmol.inp",
+    run:
+        import subprocess
+        import sys
+        import shutil
+
+        N_A = 6.02214076e23  # 1/mol
+
+        molar_mass_g_per_mol = itp_molar_mass(input.itp)
+        mass_kg = params.n_chains * molar_mass_g_per_mol * 1e-3 / N_A
+        volume_nm3 = mass_kg / params.target_density * 1e27
+        edge_nm = (volume_nm3 * params.margin) ** (1 / 3)
+        box_ang = edge_nm * 10  # nm -> Angstrom (packmol/PDB units)
+
+        shell("gmx_mpi editconf -f {input.gro} -o {params.pdb_in}")
+
+        with open(params.inp_file, "w") as fh:
+            fh.write("tolerance 2.0\nfiletype pdb\n")
+            fh.write(f"output {params.packed_pdb}\n")
+            fh.write(f"structure {params.pdb_in}\n")
+            fh.write(f"  number {params.n_chains}\n")
+            fh.write(
+                f"  inside box 0. 0. 0. {box_ang:.4f} {box_ang:.4f} {box_ang:.4f}\n"
+            )
+            fh.write("end structure\n")
+
+        with open(params.inp_file) as fh:
+            result = subprocess.run(["packmol"], stdin=fh)
+
+        pdb_for_editconf = params.packed_pdb
+        if result.returncode == 173:
+            forced_pdb_raw = str(params.packed_pdb) + "_FORCED"
+            forced_pdb = str(params.packed_pdb).replace(".pdb", "_forced.pdb")
+            shutil.copyfile(forced_pdb_raw, forced_pdb)
+            print(
+                f"bulk_pack_hex: packmol ended without perfect packing (STOP 173) "
+                f"-- using its box-constraint-forced best-effort solution "
+                f"{forced_pdb_raw} (copied to {forced_pdb} for gmx) instead of "
+                f"{params.packed_pdb}; bulk_em resolves the residual overlaps "
+                "from here.",
+                file=sys.stderr,
+            )
+            pdb_for_editconf = forced_pdb
+        elif result.returncode != 0:
+            raise RuntimeError(
+                f"packmol failed with exit code {result.returncode} "
+                f"(not the tolerated STOP-173 'imperfect packing' case) -- see "
+                f"{params.inp_file} and the console output above."
+            )
+
+        shell(
+            "gmx_mpi editconf -f {pdb_for_editconf} -o {output.gro} "
+            "-box {edge_nm} {edge_nm} {edge_nm}"
         )
 
 
