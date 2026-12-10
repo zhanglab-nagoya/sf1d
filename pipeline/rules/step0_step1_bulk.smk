@@ -361,7 +361,23 @@ rule bulk_pack:
     with the same margin, so it's specific to HEX's own packing, not a
     general problem with the margin value -- reverted to the packmol path
     (see bulk_pack_hex below) for HEX only rather than chase a margin that
-    works for all three."""
+    works for all three.
+
+    margin now per-species (2026-12-10): the oligomer-length sweep hit the
+    exact same Fmax=inf/machine-precision-in-11-steps overlap for ST (not
+    MMA) once n_oligo reached 20/25 -- confirmed live on flow2-ai, same
+    failure signature as HEX above. Bumped ST's own
+    bulk_pack_volume_margin (MMA stays at 1.3x, still fine at every swept
+    length) rather than falling back to packmol for ST too, since packmol
+    packs rigid copies of one pre-EM'd conformer and that fit HEX's small,
+    rigid alkane much better than it would ST's own long, floppy, branched
+    oligomers. Verified locally by rebuilding ST/20 and ST/25's box+EM at
+    each candidate margin directly: 2.0x still overlapped (same Fmax=inf
+    signature, just a lower PE); 4.0x fixed it, and also needed em_nsteps
+    raised to 60000 (20000 wasn't enough to actually reach Fmax<100 at the
+    larger box, even though the final PE was already physically sane) --
+    see config.yaml's own comments for both. bulk_nvt's grompp sanity
+    check (excluded-atom distance) passes cleanly at 4.0x/60000 steps."""
     input:
         top=f"{RES}/{{species}}/{{n_oligo}}/topol.top",
         itp=lambda wc: f"{RES}/{wc.species}/{wc.n_oligo}/{molname(wc.species, wc.n_oligo)}.itp",
@@ -376,7 +392,7 @@ rule bulk_pack:
     params:
         n_chains=lambda wc: bulk_n_chains(wc.species, wc.n_oligo),
         target_density=lambda wc: config["bulk"]["target_density_kg_per_m3"][wc.species],
-        margin=config["bulk"]["bulk_pack_volume_margin"],
+        margin=lambda wc: config["bulk"]["bulk_pack_volume_margin"][wc.species],
         mi=config["bulk"]["polyply_max_iter"],
         mir=config["bulk"]["polyply_max_iter_random"],
     run:

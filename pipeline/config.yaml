@@ -37,11 +37,34 @@ bulk:
   # from n_chains/molar mass/target_density_kg_per_m3 directly (see its
   # rule docstring), with bulk_pack_volume_margin below as the only slack,
   # instead of sharing one oversized box across all three species.
-  bulk_pack_volume_margin: 1.3 # extra volume over the literal target-density
+  bulk_pack_volume_margin: # extra volume over the literal target-density
   # box, so polyply's random walk still has some room to work (an exactly-
   # at-density box risks gen_coords failing to place every molecule at
   # all, not just packing loosely) -- not yet tuned/scanned, a starting
   # guess well short of the old box_nm's ~4x oversize.
+  # Per-species (2026-12-10): 1.3x left ST's longer oligomer-length-sweep
+  # points (n_oligo=20/25, confirmed live on flow2-ai; 30 presumably too)
+  # with the same overlap bulk_pack_hex's docstring describes for HEX --
+  # bulk_em's plain SD stalls at machine precision in 11 steps, Fmax=inf,
+  # PE~1e16-1e19 -- while n_oligo<=15 and MMA at every swept length (5-30)
+  # are fine at 1.3x. ST's own longer, branched C18 side chain plausibly
+  # needs more random-walk room per molecule than MMA's short one once the
+  # backbone itself also grows past ~15 repeats. Verified locally
+  # (2026-12-10) by rebuilding ST/20 and ST/25's box+EM at each margin
+  # directly, outside the sweep: 2.0x was NOT enough -- same machine-
+  # precision-in-11-steps/Fmax=inf overlap, just a lower PE (3.6e18/4.4e16
+  # vs 1.4e19/6.3e16 at 1.3x). 4.0x fixed it -- PE dropped into the sane
+  # ~4e4 kJ/mol range and bulk_nvt's own grompp sanity check (the
+  # "largest distance between excluded atoms" line) passed cleanly
+  # (0.46-0.48 nm, nowhere near the ~1.1 nm cutoff). Still well short of
+  # the old box_nm's ~4x oversize being a problem in absolute terms (that
+  # was ~4x an already-huge shared [10,10,10] box; this is ~4x ST's own,
+  # much smaller, correctly-sized box) -- re-check bulk_density/
+  # bulk_potential stability once the sweep actually runs with this,
+  # same gate this file's 2026-12-07 box_nm retirement note already
+  # flags for any new oligomer length.
+    ST: 4.0
+    MMA: 1.3
   # HEX-only (2026-12-08, see bulk_pack_hex's docstring): bulk_pack_volume_margin
   # above is too tight for HEX's 500-molecule box -- plain SD-EM can't resolve
   # the overlaps polyply's random walk leaves behind at 1.3x (confirmed live
@@ -56,7 +79,12 @@ bulk:
     MMA: 1050
   polyply_max_iter: 1000
   polyply_max_iter_random: 2000
-  em_nsteps: 20000 # emtol=100 needed ~7600 steps for MMA's 9480-atom box; padded for margin
+  em_nsteps: 60000 # emtol=100 needed ~7600 steps for MMA's 9480-atom box; padded for margin.
+  # ST at the bumped 4.0x bulk_pack_volume_margin below (needed for
+  # n_oligo=20/25, see that comment) still hadn't reached Fmax<100 at
+  # 20000 steps (final PE was physically sane, ~4e4 kJ/mol, just not fully
+  # converged) -- raised well past that so it actually converges instead
+  # of just running out its budget.
   nvt_ps: 100
   # Going straight from the loosely-packed box0.gro to a normal ref_p=1 bar
   # NPT doesn't work -- confirmed live 2026-11-05: density crept up barely
