@@ -817,8 +817,18 @@ rule vacuum_box:
             # (confirmed live 2026-11-16: "System" came back missing for
             # tc-grps once a custom index file was supplied) -- so System
             # must be written here explicitly, not just the two pull groups.
-            system_atoms = " ".join(str(i) for i in range(1, n_atoms + 1))
-            fh.write(f"[ System ]\n{system_atoms}\n\n")
+            # Wrapped 15-per-line (2026-12-10, matching gmx's own .ndx
+            # convention) -- a single unwrapped line of all n_atoms indices
+            # exceeded grompp's 4096-char read buffer for ST at n_oligo>=20
+            # ("line length exceeds buffer length... data might be
+            # corrupted"), silently truncating/duplicating atoms into the
+            # wrong group and surfacing as grompp's own unrelated-looking
+            # "Atom 10 in multiple T-Coupling groups" fatal error.
+            atom_ids = [str(i) for i in range(1, n_atoms + 1)]
+            lines = [
+                " ".join(atom_ids[i : i + 15]) for i in range(0, len(atom_ids), 15)
+            ]
+            fh.write("[ System ]\n" + "\n".join(lines) + "\n\n")
             fh.write(f"[ ChainEnd1 ]\n1\n\n[ ChainEnd2 ]\n{n_atoms}\n")
 
         with open(output.pull_target, "w") as fh:
