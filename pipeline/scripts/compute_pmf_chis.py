@@ -39,7 +39,7 @@ import numpy as np
 import yaml
 import pymbar
 
-from chis_geometry import read_data_header_and_substrate_z, classify_bins, parse_density_profile
+from chis_geometry import read_data_header_and_substrate_z, classify_bins, parse_density_profile, block_sem
 
 
 def hexadecane_contact_bulk_ratio(hexadecane_path, lz, sub_zmin, sub_zmax, contact_width, bulk_margin, discard_fraction):
@@ -56,16 +56,28 @@ def hexadecane_contact_bulk_ratio(hexadecane_path, lz, sub_zmin, sub_zmax, conta
     main() for MBAR-reweighting the fragment's biased samples) -- these
     were never meant to coincide, so classify_bins is called here again,
     directly on hex_coords, instead of reusing a mask built for a
-    different bin array."""
+    different bin array.
+
+    Returns (hex_contact, hex_bulk, hex_contact_sem, hex_bulk_sem) --
+    the SEMs (2026-12-10, chis_x uncertainty reporting) come from
+    block_sem() over this single unbiased trajectory's own per-frame
+    contact/bulk spatial means, not from any ensemble of independent
+    runs -- an approximate, time-correlation-aware error bar, not a
+    rigorous one."""
     ts, hex_coords, hex_dens = parse_density_profile(hexadecane_path)
     upper_contact, lower_contact, bulk = classify_bins(hex_coords, lz, sub_zmin, sub_zmax, contact_width, bulk_margin)
     contact_mask = upper_contact | lower_contact
     n_windows = len(ts)
     n_discard = int(round(discard_fraction * n_windows))
     hex_dens = hex_dens[n_discard:]
-    hex_contact = hex_dens[:, contact_mask].mean(axis=1).mean()
-    hex_bulk = hex_dens[:, bulk].mean(axis=1).mean()
-    return float(hex_contact), float(hex_bulk)
+    hex_contact_series = hex_dens[:, contact_mask].mean(axis=1)
+    hex_bulk_series = hex_dens[:, bulk].mean(axis=1)
+    return (
+        float(hex_contact_series.mean()),
+        float(hex_bulk_series.mean()),
+        block_sem(hex_contact_series),
+        block_sem(hex_bulk_series),
+    )
 
 
 def parse_colvars_traj(traj_path):
@@ -139,6 +151,7 @@ def parse_colvars_traj(traj_path):
 def mbar_reweight_density(
     z_values, centers, spring_k_kcal_per_mol_A2, temperature_K, bin_edges,
     orient_values=None, orient_centers=None, orient_spring_k_kcal_per_mol_A2=None,
+    return_uncertainty=False,
 ):
     """MBAR over the harmonic-umbrella windows (grouped by distinct
     `centers` values, Colvars' targetNumStages already enumerates these
@@ -169,6 +182,16 @@ def mbar_reweight_density(
     API still matches whatever version actually resolves (pymbar 3.x's
     PMF class has a similar but not identical interface) as part of the
     plan's pilot-scan verification step, before trusting the full scan.
+
+    return_uncertainty=True (2026-12-10, chis_x uncertainty reporting)
+    additionally requests get_fes's own uncertainty_method="analytical"
+    (MBAR's asymptotic covariance of the per-bin free energy f_i, valid
+    for this histogram fes_type without needing bootstrap resampling) and
+    returns (p, df_i) instead of just p -- df_i is in the SAME dimensionless
+    (kT) free-energy units as f_i, one value per bin, NaN where unsampled
+    (same as f_i/p). Propagating this into a region-averaged (not
+    single-bin) phi_contact/phi_bulk uncertainty is only approximate --
+    see main()'s own comment where it's used.
     """
     kB_kcal_per_mol_K = 0.0019872041
     kT = kB_kcal_per_mol_K * temperature_K
@@ -212,7 +235,8 @@ def mbar_reweight_density(
     fes.generate_fes(u_n, all_z, fes_type="histogram", histogram_parameters={"bin_edges": bin_edges})
 
     bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
-    result = fes.get_fes(bin_centers, reference_point="from-lowest", uncertainty_method=None)
+    uncertainty_method = "analytical" if return_uncertainty else None
+    result = fes.get_fes(bin_centers, reference_point="from-lowest", uncertainty_method=uncertainty_method)
     f_i = np.asarray(result["f_i"])  # dimensionless (kT) free energy per bin, NaN where unsampled
 
     with np.errstate(over="ignore", invalid="ignore"):
@@ -221,7 +245,12 @@ def mbar_reweight_density(
     total = p.sum()
     if total <= 0:
         raise ValueError("mbar_reweight_density: reweighted density is all zero/NaN -- check window overlap")
-    return p / total
+    density = p / total
+
+    if not return_uncertainty:
+        return density
+    df_i = np.nan_to_num(np.asarray(result["df_i"]), nan=0.0)
+    return density, df_i
 
 
 def main():
@@ -247,9 +276,10 @@ def main():
     # used to resolve the PMF within those regions doesn't need to be).
     bin_edges = np.arange(z_frag.min(), z_frag.max() + 0.5, 0.5)
 
-    density = mbar_reweight_density(
+    density, df_i = mbar_reweight_density(
         z_frag, centers, params.spring_k, params.temperature_K, bin_edges,
         orient_values=orient, orient_centers=orient_centers,
+        return_uncertainty=True,
     )
     bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
 
@@ -269,14 +299,38 @@ def main():
     phi_bulk_frag = float(density[bulk].mean())
     dG_ads_over_kT = -float(np.log(phi_contact_frag / phi_bulk_frag))
 
-    hex_contact, hex_bulk = hexadecane_contact_bulk_ratio(
+    # Uncertainty (2026-12-10): df_i is MBAR's analytical per-bin SEM of the
+    # dimensionless free energy f_i = -ln(p_i) + const. phi_contact/phi_bulk
+    # above are PLAIN means of p over several bins, not single-bin values,
+    # so there's no exact closed form here without re-deriving a dedicated
+    # MBAR linear-combination observable (pymbar's compute_expectations
+    # machinery) -- instead we take the quadrature mean of df_i within each
+    # region as that region's own ln(phi)-uncertainty, which is a
+    # conservative (does not shrink with the number of bins averaged, since
+    # bins from the same reweighted trajectory are correlated, not
+    # independent) approximation, not a rigorous propagation.
+    dG_ads_over_kT_sem = float(np.sqrt(
+        np.mean(df_i[contact_mask] ** 2) + np.mean(df_i[bulk] ** 2)
+    ))
+
+    hex_contact, hex_bulk, hex_contact_sem, hex_bulk_sem = hexadecane_contact_bulk_ratio(
         snakemake.input.hexadecane_density, lz, sub_zmin, sub_zmax, contact_width, bulk_margin,
         params.chis_discard_fraction,
     )
     chis_x = -dG_ads_over_kT - float(np.log(hex_contact / hex_bulk))
 
+    # Same quadrature combination for the hexadecane term's own
+    # ln(hex_contact/hex_bulk) -- d(ln X) = dX/X -- then combined with the
+    # fragment/PMF term's own uncertainty above, again in quadrature
+    # (treating the two terms as independent, itself an approximation:
+    # both ultimately come from overlapping simulated trajectories).
+    hex_term_sem = float(np.sqrt(
+        (hex_contact_sem / hex_contact) ** 2 + (hex_bulk_sem / hex_bulk) ** 2
+    ))
+    chis_x_sem = float(np.sqrt(dG_ads_over_kT_sem ** 2 + hex_term_sem ** 2))
+
     with open(snakemake.output.chis, "w") as fh:
-        yaml.safe_dump({"chis_x_pmf": chis_x}, fh, sort_keys=False)
+        yaml.safe_dump({"chis_x_pmf": chis_x, "chis_x_pmf_sem": chis_x_sem}, fh, sort_keys=False)
     with open(snakemake.output.diagnostics, "w") as fh:
         yaml.safe_dump(
             {
@@ -288,9 +342,13 @@ def main():
                 "phi_contact_fragment_pmf": phi_contact_frag,
                 "phi_bulk_fragment_pmf": phi_bulk_frag,
                 "dG_ads_over_kT": dG_ads_over_kT,
+                "dG_ads_over_kT_sem": dG_ads_over_kT_sem,
                 "phi_contact_hexadecane": hex_contact,
                 "phi_bulk_hexadecane": hex_bulk,
+                "phi_contact_hexadecane_sem": hex_contact_sem,
+                "phi_bulk_hexadecane_sem": hex_bulk_sem,
                 "chis_x_pmf": chis_x,
+                "chis_x_pmf_sem": chis_x_sem,
             },
             fh,
             sort_keys=False,

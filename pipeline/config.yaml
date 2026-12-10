@@ -171,11 +171,37 @@ bulk:
   # vacuum_replicates (10) at every sweep point, not just the production
   # n_oligo=10 one (vacuum_n_replicates in rules/common.smk already handles
   # this -- both branches return the same value once these match).
+  # lengths is now per-species (2026-12-10), not one shared list: the
+  # n=5..30 run confirmed delta_ST(n) converges by n~20-25 (matching real
+  # PSMA's own target chain length, 30 repeat units -- see aipsamp.tex's
+  # Table~I), while delta_MMA(n) was still dropping steeply through n=30
+  # with no sign of flattening -- and real PMMA's own target chain is 100
+  # repeat units, more than 3x past our longest sampled point. ST is left
+  # at its already-converged range; MMA gets five more points reaching
+  # n=100 itself (the real target length) instead of extrapolating past
+  # data we don't have. combine_chi_oligomer_length_sweep's expand() below
+  # was a species x lengths cross product when lengths was shared -- now
+  # reads each species' own list instead, so this does NOT force ST to
+  # rebuild at n=40..100 it was never asked for.
+  # n_chains.MMA's new entries keep the existing 600/n_oligo scaling
+  # through n=40 (15 chains, exact), then floor at 15 rather than letting
+  # it keep dropping (50/65/80/100 would otherwise want 12/9/8/6 chains) --
+  # a melt box that thin risks noisy single-run NPT density/potential
+  # averages right where we most need the new data to be trustworthy,
+  # and 15 chains of a 100-mer is already a substantial, far-from-cheap
+  # system (~1500 backbone atoms/chain), not something to shrink further
+  # for convenience. Confirmed locally (2026-12-10) that MMA's existing
+  # bulk_pack_volume_margin (1.3x) and em_nsteps (60000) -- the same
+  # overlap gate this file's ST fix above had to bump -- carry through to
+  # n=100 without any further change: full em->nvt->squeeze->npt chain ran
+  # clean, final density 1019.7+-0.8 kg/m^3, potential 61382.8+-70 kJ/mol.
   oligomer_length_sweep:
-    lengths: [5, 10, 15, 20, 25, 30]
+    lengths:
+      ST: [5, 10, 15, 20, 25, 30]
+      MMA: [5, 10, 15, 20, 25, 30, 40, 50, 65, 80, 100]
     n_chains:
       ST: {5: 80, 10: 40, 15: 27, 20: 20, 25: 16, 30: 13}
-      MMA: {5: 120, 10: 60, 15: 40, 20: 30, 25: 24, 30: 20}
+      MMA: {5: 120, 10: 60, 15: 40, 20: 30, 25: 24, 30: 20, 40: 15, 50: 15, 65: 15, 80: 15, 100: 15}
     replicates: 10
 
 # Step 2: dilute slab adsorption near the Fe2O3 substrate (LAMMPS).

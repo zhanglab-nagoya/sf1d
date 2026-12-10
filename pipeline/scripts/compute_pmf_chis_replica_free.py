@@ -45,8 +45,9 @@ def main():
     _step, z_frag, _orient, z_center = data[:, 0], data[:, 1], data[:, 2], data[:, 3]
 
     bin_edges = np.arange(z_frag.min(), z_frag.max() + 0.5, 0.5)
-    density = mbar_reweight_density(
+    density, df_i = mbar_reweight_density(
         z_frag, z_center, params.spring_k, params.temperature_K, bin_edges,
+        return_uncertainty=True,
     )
     bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
 
@@ -64,14 +65,26 @@ def main():
     phi_bulk_frag = float(density[bulk].mean())
     dG_ads_over_kT = -float(np.log(phi_contact_frag / phi_bulk_frag))
 
-    hex_contact, hex_bulk = hexadecane_contact_bulk_ratio(
+    # See compute_pmf_chis.py's main() for the caveats on this
+    # approximation (quadrature mean of MBAR's per-bin analytical SEM
+    # within each region, not a rigorous joint-observable propagation).
+    dG_ads_over_kT_sem = float(np.sqrt(
+        np.mean(df_i[contact_mask] ** 2) + np.mean(df_i[bulk] ** 2)
+    ))
+
+    hex_contact, hex_bulk, hex_contact_sem, hex_bulk_sem = hexadecane_contact_bulk_ratio(
         snakemake.input.hexadecane_density, lz, sub_zmin, sub_zmax, contact_width, bulk_margin,
         params.chis_discard_fraction,
     )
     chis_x = -dG_ads_over_kT - float(np.log(hex_contact / hex_bulk))
 
+    hex_term_sem = float(np.sqrt(
+        (hex_contact_sem / hex_contact) ** 2 + (hex_bulk_sem / hex_bulk) ** 2
+    ))
+    chis_x_sem = float(np.sqrt(dG_ads_over_kT_sem ** 2 + hex_term_sem ** 2))
+
     with open(snakemake.output.chis, "w") as fh:
-        yaml.safe_dump({"chis_x_pmf": chis_x}, fh, sort_keys=False)
+        yaml.safe_dump({"chis_x_pmf": chis_x, "chis_x_pmf_sem": chis_x_sem}, fh, sort_keys=False)
     with open(snakemake.output.diagnostics, "w") as fh:
         yaml.safe_dump(
             {
@@ -83,9 +96,13 @@ def main():
                 "phi_contact_fragment_pmf": phi_contact_frag,
                 "phi_bulk_fragment_pmf": phi_bulk_frag,
                 "dG_ads_over_kT": dG_ads_over_kT,
+                "dG_ads_over_kT_sem": dG_ads_over_kT_sem,
                 "phi_contact_hexadecane": hex_contact,
                 "phi_bulk_hexadecane": hex_bulk,
+                "phi_contact_hexadecane_sem": hex_contact_sem,
+                "phi_bulk_hexadecane_sem": hex_bulk_sem,
                 "chis_x_pmf": chis_x,
+                "chis_x_pmf_sem": chis_x_sem,
             },
             fh,
             sort_keys=False,

@@ -1049,32 +1049,94 @@ rule solubility_chi_sweep:
 
 rule combine_chi_oligomer_length_sweep:
     """Trivial merge of every solubility_chi_sweep point (both species,
-    every length in oligomer_length_sweep.lengths) into one comparison
-    file, same style as rules/step2_pmf.smk's combine_chis_pmf_variants."""
+    every length in THAT species' own oligomer_length_sweep.lengths entry
+    -- lengths is keyed per-species (2026-12-10) precisely so that
+    extending one species' range (MMA, toward its own real target chain
+    length) doesn't also force the other (ST, already converged) to
+    rebuild at lengths it was never asked for) into one comparison file,
+    same style as rules/step2_pmf.smk's combine_chis_pmf_variants."""
     input:
-        expand(
-            f"results/chi_oligomer_length_sweep/{{species}}_{{n_oligo}}.yaml",
-            species=["ST", "MMA"],
-            n_oligo=config["bulk"]["oligomer_length_sweep"]["lengths"],
-        ),
+        [
+            f"results/chi_oligomer_length_sweep/{sp}_{n_oligo}.yaml"
+            for sp in ["ST", "MMA"]
+            for n_oligo in config["bulk"]["oligomer_length_sweep"]["lengths"][sp]
+        ],
     output:
         "results/chi_oligomer_length_sweep.yaml",
     params:
-        species=["ST", "MMA"],
         lengths=config["bulk"]["oligomer_length_sweep"]["lengths"],
     localrule: True
     run:
         import yaml
 
         result = {}
-        for sp in params.species:
+        for sp, lengths in params.lengths.items():
             result[sp] = {}
-            for n_oligo in params.lengths:
+            for n_oligo in lengths:
                 with open(f"results/chi_oligomer_length_sweep/{sp}_{n_oligo}.yaml") as fh:
                     data = yaml.safe_load(fh)
                 result[sp][n_oligo] = {
                     "chi": data["chi"][sp],
                     "delta_MPa0.5": data["species"][sp]["delta_MPa0.5"],
+                }
+        with open(output[0], "w") as fh:
+            yaml.safe_dump(result, fh, sort_keys=False)
+
+
+rule segment_mapping_sweep:
+    """One (species, n_oligo) point of the segments_per_repeat_unit-vs-n
+    check (2026-12-10) -- see scripts/segment_mapping_sweep.py's docstring
+    for why this is worth checking at all: segment_volume.py's own mapping
+    approximates a repeat unit's molar volume with the whole oligomer's
+    melt density, an approximation that should improve (not worsen) with
+    n, same direction as chi_xS's own n-dependence. Reuses the SAME
+    density.xvg solubility_chi_sweep already requires at every swept
+    length -- no new MD."""
+    input:
+        segment_volume="results/segment_volume.yaml",
+        density=f"{RES}/{{species}}/{{n_oligo}}/density.xvg",
+    output:
+        f"results/segment_mapping_sweep/{{species}}_{{n_oligo}}.yaml",
+    wildcard_constraints:
+        species="ST|MMA",
+        n_oligo=r"\d+",
+    params:
+        species=lambda wc: wc.species,
+        n_oligo=lambda wc: wc.n_oligo,
+    conda:
+        "../envs/analysis.yaml"
+    localrule: True
+    script:
+        "../scripts/segment_mapping_sweep.py"
+
+
+rule combine_segment_mapping_sweep:
+    """Trivial merge of every segment_mapping_sweep point into one
+    comparison file, same style/scope-per-species as
+    combine_chi_oligomer_length_sweep above."""
+    input:
+        [
+            f"results/segment_mapping_sweep/{sp}_{n_oligo}.yaml"
+            for sp in ["ST", "MMA"]
+            for n_oligo in config["bulk"]["oligomer_length_sweep"]["lengths"][sp]
+        ],
+    output:
+        "results/segment_mapping_sweep.yaml",
+    params:
+        lengths=config["bulk"]["oligomer_length_sweep"]["lengths"],
+    localrule: True
+    run:
+        import yaml
+
+        result = {}
+        for sp, lengths in params.lengths.items():
+            result[sp] = {}
+            for n_oligo in lengths:
+                with open(f"results/segment_mapping_sweep/{sp}_{n_oligo}.yaml") as fh:
+                    data = yaml.safe_load(fh)
+                result[sp][n_oligo] = {
+                    "segments_per_repeat_unit": data["segments_per_repeat_unit"],
+                    "oligomer_density_kg_per_m3": data["oligomer_density_kg_per_m3"],
                 }
         with open(output[0], "w") as fh:
             yaml.safe_dump(result, fh, sort_keys=False)

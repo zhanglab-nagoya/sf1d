@@ -82,6 +82,28 @@ def parse_density_profile(path):
     return np.array(timesteps), coords, np.array(dens)
 
 
+def block_sem(time_series, n_blocks=5):
+    """SEM of time_series's own mean via simple contiguous-block averaging,
+    instead of treating every frame as an independent sample (which badly
+    underestimates it for any time-correlated MD quantity). Not a full
+    statistical-inefficiency analysis (e.g. pymbar.timeseries.statistical
+    InefficiencyMultiple) -- just enough to report a real, if approximate,
+    error bar instead of none at all (2026-12-10, chis_x uncertainty
+    reporting -- see compute_pmf_chis.py's main() for where this is used
+    for the hexadecane term, and mbar_reweight_density's own
+    uncertainty_method="analytical" for the fragment/PMF term)."""
+    import numpy as np
+
+    n = len(time_series)
+    n_blocks = min(n_blocks, n)
+    block_size = n // n_blocks
+    block_means = [
+        np.mean(time_series[i * block_size : (i + 1) * block_size])
+        for i in range(n_blocks)
+    ]
+    return float(np.std(block_means, ddof=1) / np.sqrt(n_blocks))
+
+
 def classify_bins(coords, lz, sub_zmin, sub_zmax, contact_width, bulk_margin):
     """Returns (upper_contact, lower_contact, bulk) boolean masks over
     coords, per compute_chis.py's module docstring's arc-length
