@@ -328,7 +328,7 @@ rule bulk_pack:
     before, now applied to THIS fix): re-check that n_oligo=N_OLIGO (10)
     reaches a stable density/potential energy consistent with the old
     packmol-built result before relying on this for n_oligo in
-    oligomer_length_sweep's other lengths (5, 15, 20) -- the previous,
+    oligomer_length_sweep's other lengths (5, 15, 20, 25, 30) -- the previous,
     oversized-box version of this rule failed exactly this check once
     already, so this is not a formality.
 
@@ -896,9 +896,10 @@ rule vacuum_potential_ensemble:
     vacuum_potential.xvg averages into one mean/SEM per species/n_oligo
     (2026-12-07, Part B) -- see vacuum_single_raw's docstring for why
     independent builds, not just independent seeds, are needed here.
-    Ensemble size is vacuum_n_replicates(n_oligo): the full
-    bulk.vacuum_replicates at the production n_oligo=N_OLIGO, the sweep's
-    lower bulk.oligomer_length_sweep.replicates everywhere else."""
+    Ensemble size is vacuum_n_replicates(n_oligo): bulk.vacuum_replicates at
+    the production n_oligo=N_OLIGO, bulk.oligomer_length_sweep.replicates
+    everywhere else -- both now 10 (2026-12-10), so every sweep point gets
+    the same full ensemble size as production, not a cheaper one."""
     input:
         xvg=lambda wc: expand(
             f"{RES}/{wc.species}/{wc.n_oligo}/vacuum/{{replicate}}/vacuum_potential.xvg",

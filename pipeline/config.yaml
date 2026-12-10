@@ -133,15 +133,22 @@ bulk:
   # per length is a first guess (~1/n_oligo scaling to hold total polymer
   # mass per box roughly constant at the already-validated n_oligo=10
   # values, 40/60); expect this to need iteration once actually run.
-  # replicates is the vacuum-ensemble size PER SWEEP POINT, kept low to
-  # bound cost -- the n_oligo=10 point reuses the full vacuum_replicates
-  # ensemble above rather than re-running at this lower count.
+  # Extended to n=25/30 and bumped replicates 1 -> 10 (2026-12-10): the
+  # first pass (../2026-10-29-sf1d, old PAMA parameters, replicates=1) found
+  # chi_BS~0 at n=10 was a coincidental delta_MMA/delta_HEX crossing, not
+  # convergence -- delta_MMA was still dropping fast at n=20 (-2.63, -1.83,
+  # -1.09 MPa^0.5 per step, leveling off but not there yet), and ST's own
+  # trend was too noisy to read at only 1 vacuum replicate given its longer
+  # C18 side chain's extra conformational freedom. replicates now matches
+  # vacuum_replicates (10) at every sweep point, not just the production
+  # n_oligo=10 one (vacuum_n_replicates in rules/common.smk already handles
+  # this -- both branches return the same value once these match).
   oligomer_length_sweep:
-    lengths: [5, 10, 15, 20]
+    lengths: [5, 10, 15, 20, 25, 30]
     n_chains:
-      ST: {5: 80, 10: 40, 15: 27, 20: 20}
-      MMA: {5: 120, 10: 60, 15: 40, 20: 30}
-    replicates: 1
+      ST: {5: 80, 10: 40, 15: 27, 20: 20, 25: 16, 30: 13}
+      MMA: {5: 120, 10: 60, 15: 40, 20: 30, 25: 24, 30: 20}
+    replicates: 10
 
 # Step 2: dilute slab adsorption near the Fe2O3 substrate (LAMMPS).
 # The dilute-adsorption rules themselves are not implemented yet -- see
