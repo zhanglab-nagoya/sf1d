@@ -835,6 +835,72 @@ rule vacuum_box:
             fh.write(f"{pull_target_nm:.6f}\n")
 
 
+def vacuum_nvt_box_gro(wc):
+    """vacuum_nvt's starting structure: vacuum_box's raw (unrestrained-EM,
+    naturally collapsed) output for n_oligo<=30 -- every point built
+    before 2026-12-11, all already trusted/published, ran fine straight
+    off this file -- or vacuum_restrained_em's output above it for larger
+    n_oligo, where a cold restraint can explode constrained dynamics (see
+    vacuum_restrained_em's and vacuum_nvt's own docstrings). Keeping the
+    <=30 path byte-identical to before means Snakemake's mtime rerun
+    trigger sees no input change for those points and leaves their
+    already-built vacuum_nvt.gro alone."""
+    base = f"{RES}/{wc.species}/{wc.n_oligo}/vacuum/{wc.replicate}"
+    if int(wc.n_oligo) > 30:
+        return f"{base}/vacuum_restrained_em.gro"
+    return f"{base}/vacuum_box.gro"
+
+
+rule vacuum_restrained_em:
+    """Absorbs vacuum_nvt's own anti-collapse pull restraint via steepest
+    descent (2026-12-11) before any constrained dynamics sees it --
+    inserted between vacuum_box (unrestrained single_em's structure,
+    naturally collapsed) and vacuum_nvt (same restraint, but as part of
+    constrained MD). EM has no inertia, so even a large initial force from
+    a cold restraint just produces a large first step, not an explosion;
+    vacuum_nvt hitting the same force cold does explode once n_oligo gets
+    large enough -- confirmed live, MMA n_oligo=100: single_em's collapsed
+    end-to-end distance (4.7 nm) vs. the 85%-extension pull target (21.5
+    nm) is a ~17 nm deviation that vacuum_nvt's 500 kJ/mol/nm^2 spring
+    applied instantaneously at t=0, cascading to a LINCS failure and
+    SIGSEGV within ~1 ps. n<=30's much smaller target/actual gap never hit
+    this, so this stage was never needed before. Doesn't change the
+    restraint's target/force constant (same pull_target_nm/pull_k as
+    vacuum_nvt) or the final physics -- only how the structure gets there
+    without exploding. mdp/vacuum_restrained_em.mdp's own docstring has
+    the full diagnosis."""
+    input:
+        box_gro=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_box.gro",
+        ndx=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_pull.ndx",
+        pull_target=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_pull_target.txt",
+        top=f"{RES}/{{species}}/{{n_oligo}}/single.top",
+        mdp="mdp/vacuum_restrained_em.mdp",
+    output:
+        gro=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_restrained_em.gro",
+        tpr=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_restrained_em.tpr",
+    wildcard_constraints:
+        n_oligo=r"\d+",
+        replicate=r"\d+",
+    params:
+        prefix=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_restrained_em",
+        mdp_rendered=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_restrained_em.rendered.mdp",
+        pull_k=config["bulk"]["vacuum_pull_k_kj_per_mol_nm2"],
+    threads: 4
+    run:
+        pull_target_nm = float(open(input.pull_target).read().strip())
+        render_mdp(
+            input.mdp,
+            params.mdp_rendered,
+            pull_target_nm=f"{pull_target_nm:.4f}",
+            pull_k=params.pull_k,
+        )
+        shell(
+            "gmx_mpi grompp -f {params.mdp_rendered} -c {input.box_gro} -r {input.box_gro} "
+            "-p {input.top} -n {input.ndx} -o {output.tpr} -maxwarn 2"
+        )
+        shell("gmx_mpi mdrun -deffnm {params.prefix} -ntomp {threads}")
+
+
 rule vacuum_nvt:
     """Thermal average of the single molecule's intramolecular-only
     potential energy at temperature_K -- the vacuum-reference half of the
@@ -854,7 +920,19 @@ rule vacuum_nvt:
     2026-11-16 after an unrestrained 10-mer was confirmed to fold onto
     itself and self-solvate its own polar groups, corrupting the vacuum
     reference -- see git history for the full diagnosis) still applies
-    per-replicate via vacuum_box's pull_target/ndx.
+    per-replicate via vacuum_box's pull_target/ndx. Starting structure is
+    vacuum_restrained_em's output (2026-12-11), not vacuum_box's raw
+    collapsed one directly, for n_oligo>30 -- see that rule's docstring
+    for why (a cold restraint can explode constrained dynamics at large
+    n_oligo). n_oligo<=30 keeps the original direct vacuum_box.gro input
+    deliberately (vacuum_nvt_box_gro below) -- that range already ran
+    successfully without this stage (confirmed live, MMA n_oligo=40 too,
+    despite being past this threshold -- the boundary isn't sharp, but
+    30 is where every already-published/trusted point lives), and
+    routing it through vacuum_restrained_em anyway would turn this fix
+    into a full, unneeded rebuild of every already-trusted point (new
+    required input -> Snakemake's mtime trigger sees vacuum_nvt.gro as
+    stale against a vacuum_restrained_em.gro that doesn't exist yet).
 
     Per-replicate (2026-12-07, Part B): explicit gen_seed = vacuum_seed_base
     + replicate (not GROMACS's auto-random -1 the single production run
@@ -863,7 +941,7 @@ rule vacuum_nvt:
     vacuum_box) isn't -- mirrors rules/step2_pmf.smk's jarzynski
     replicate-seed convention."""
     input:
-        box_gro=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_box.gro",
+        box_gro=vacuum_nvt_box_gro,
         ndx=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_pull.ndx",
         pull_target=f"{RES}/{{species}}/{{n_oligo}}/vacuum/{{replicate}}/vacuum_pull_target.txt",
         top=f"{RES}/{{species}}/{{n_oligo}}/single.top",

@@ -1,0 +1,53 @@
+; Restrained energy minimization (2026-12-11), inserted between single_em
+; (unrestrained -- the molecule naturally collapses to a compact vacuum
+; globule, no pull code active there) and vacuum_nvt (applies the
+; flat-bottom-high anti-collapse pull restraint as part of the thermal
+; production run). This stage absorbs the restraint's own force via
+; steepest descent -- no inertia, so no explosion, however large the
+; initial gradient -- instead of letting vacuum_nvt's constrained-dynamics
+; integrator hit a cold, undamped restraint.
+;
+; Confirmed live (MMA n_oligo=100, 2026-12-11): skipping straight from
+; single_em to vacuum_nvt crashed with a SIGSEGV via a cascading LINCS
+; failure within ~1 ps. single_em's unrestrained collapse gave an
+; end-to-end distance of only 4.7 nm; n=100's pull target (85% of full
+; chain extension) is 21.5 nm -- vacuum_nvt applied the full 500
+; kJ/mol/nm^2 spring across that ~17 nm deviation instantaneously at
+; t=0. n<=30's much smaller target/actual gap never hit this. This stage
+; doesn't change the restraint's target or the final physics -- same
+; pull-coord1-init/k as vacuum_nvt.mdp -- only how the structure gets
+; there safely.
+;
+; Same unconstrained-steepest-descent settings as mdp templates for
+; bulk_em/single_em (constraints deliberately off during minimization,
+; same reasoning: fighting h-bonds constraints while far from the
+; restraint's target causes "Too many LINCS warnings" aborts here too,
+; confirmed live).
+define      = -DLOPLS
+integrator  = steep
+emtol       = 100
+emstep      = 0.001
+nsteps      = 20000
+
+cutoff-scheme  = Verlet
+coulombtype    = PME
+rvdw           = 1.1
+rcoulomb       = 1.1
+rlist          = 1.1
+pbc            = xyz
+
+pull                 = yes
+pull-ncoords         = 1
+pull-ngroups         = 2
+pull-group1-name     = ChainEnd1
+pull-group2-name     = ChainEnd2
+pull-coord1-type     = flat-bottom-high
+pull-coord1-geometry = distance
+pull-coord1-groups   = 1 2
+pull-coord1-dim      = Y Y Y
+pull-coord1-start    = no
+pull-coord1-init     = {pull_target_nm}
+pull-coord1-rate     = 0
+pull-coord1-k        = {pull_k}
+pull-nstxout         = 0
+pull-nstfout         = 0

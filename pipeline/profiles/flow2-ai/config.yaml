@@ -137,11 +137,37 @@ set-resources:
     nnumas: 1
     ompthreads: 2
     time: "00:10:00"
+  vacuum_restrained_em:
+    # New (2026-12-11) -- absorbs vacuum_nvt's pull restraint via steepest
+    # descent before constrained dynamics sees it (see rules/step0_step1_
+    # bulk.smk's own docstring: needed once n_oligo got large enough that
+    # a cold restraint crashed vacuum_nvt via a LINCS/SIGSEGV cascade,
+    # first hit at MMA n_oligo=100). NOT the same cost as vacuum_single_em
+    # despite being a similarly small single molecule: vacuum_box sizes
+    # the box (and thus the PME grid) off the pull target itself, which
+    # grows linearly with n_oligo -- at n=100 that's a ~62 nm box, mostly
+    # empty space, with a 560^3 PME grid. Confirmed live (2026-12-11,
+    # local, 4 threads): 18302 EM steps took ~7 h at that box size, not
+    # the couple of minutes vacuum_single_em's small-box EM takes. Time
+    # below is padded well above that observed worst case; per user
+    # decision (2026-12-11) to accept this cost rather than change the
+    # restraint/box design.
+    queue: "t1-share"
+    nnumas: 1
+    ompthreads: 8
+    time: "24:00:00"
   vacuum_nvt:
+    # Same box/PME-cost caveat as vacuum_restrained_em above -- confirmed
+    # live (2026-12-11, local, 4 threads, MMA n_oligo=100): the full 100
+    # ps/50000-step run took ~17.5 h, not the ~30 min this was sized for
+    # before the sweep extended past n=30's much smaller boxes. Time below
+    # is padded above that observed worst case; per user decision
+    # (2026-12-11) to accept this cost rather than change the restraint/
+    # box design.
     queue: "t1-share"
     nnumas: 1
     ompthreads: 4
-    time: "00:30:00"   # config.yaml bulk.vacuum_nvt_ps = 100 ps, single molecule
+    time: "24:00:00"   # config.yaml bulk.vacuum_nvt_ps = 100 ps, single molecule
   vacuum_potential:
     queue: "t1-share"
     nnumas: 1
