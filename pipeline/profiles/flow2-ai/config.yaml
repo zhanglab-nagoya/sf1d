@@ -152,10 +152,18 @@ set-resources:
     # below is padded well above that observed worst case; per user
     # decision (2026-12-11) to accept this cost rather than change the
     # restraint/box design.
+    # Bumped 24h -> 144h (2026-12-15) for MMA's n=125-200 extension past
+    # its own real target length: box volume (and PME cost) scales ~n^3,
+    # so n=200 is ~7.9x n=100's volume -- extrapolated worst case ~138h,
+    # which 24h can no longer cover. 144h leaves a 24h margin under
+    # flow2-ai's own absolute 168h/job ceiling (see ~/CLAUDE.md on
+    # flow2-ai); per user decision (2026-12-15) to again just raise the
+    # walltime budget rather than fix the box-sizing waste or cut
+    # replicates for these lengths.
     queue: "t1-share"
     nnumas: 1
     ompthreads: 8
-    time: "24:00:00"
+    time: "144:00:00"
   vacuum_nvt:
     # Same box/PME-cost caveat as vacuum_restrained_em above -- confirmed
     # live (2026-12-11, local, 4 threads, MMA n_oligo=100): the full 100
@@ -163,11 +171,15 @@ set-resources:
     # before the sweep extended past n=30's much smaller boxes. Time below
     # is padded above that observed worst case; per user decision
     # (2026-12-11) to accept this cost rather than change the restraint/
-    # box design.
+    # box design. Bumped 24h -> 144h (2026-12-15), same reasoning as
+    # vacuum_restrained_em above -- MMA's n=125-200 extension's ~7.9x
+    # (at n=200) volume/PME-cost scaling vs. n=100 extrapolates to
+    # ~50-138h worst case, leaving a 24h margin under flow2-ai's 168h/job
+    # ceiling.
     queue: "t1-share"
     nnumas: 1
     ompthreads: 4
-    time: "24:00:00"   # config.yaml bulk.vacuum_nvt_ps = 100 ps, single molecule
+    time: "144:00:00"   # config.yaml bulk.vacuum_nvt_ps = 100 ps, single molecule
   vacuum_potential:
     queue: "t1-share"
     nnumas: 1
