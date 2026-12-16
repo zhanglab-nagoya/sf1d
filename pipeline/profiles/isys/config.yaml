@@ -1,0 +1,80 @@
+# Snakemake workflow-profile for running pipeline/ on ISYS (isln01, SLURM)
+# -- added 2026-12-15 specifically to execute rules/step2_pmf.smk's
+# "replica_free_bb" PMF pathway (pmf_n_windows=120 independent per-window
+# LAMMPS runs per species, each restraining the fragment's BACKBONE COM
+# only -- see that rule block's docstring for why this variant exists).
+# Modeled directly on ../../../2026-10-28-generate-aa-pama/workflow/
+# profiles/isys/ (gxy's own account has no equivalent profile for THIS
+# repo; isln01 itself has no outbound internet access, so this repo is
+# synced here via rsync, not git -- see profiles/isys/README.md).
+#
+# Only lmp_pmf_replica_free_bb_window actually needs a resource block /
+# sbatch submission below -- every other rule in that pathway (the
+# render_*/collect_pmf_replica_free_bb_traj/compute_pmf_chis_replica_free_bb
+# rules) is localrule: True and runs directly in the submitting snakemake
+# process, same as every other profile in this repo.
+#
+# Usage (from pipeline/, on isln01, after rsyncing this repo there):
+#   source ~/envs/snakemake/bin/activate
+#   nohup snakemake --workflow-profile profiles/isys --rerun-triggers mtime \
+#       results/slab/ST/chis_pmf_replica_free_bb.yaml \
+#       results/slab/MMA/chis_pmf_replica_free_bb.yaml \
+#       > $(date +'%Y-%m-%d_%H:%M:%S')-smk-replica-free-bb.log 2>&1 &
+
+# NOTE (2026-12-15): cluster-generic-submit-cmd MUST be a single-line
+# command, not an inlined multi-line sbatch block -- the originally
+# installed snakemake 9.16.3 + cluster-generic 1.0.9 profile-to-argv
+# translator mis-parsed multi-line values AND multi-key profiles here in
+# general (confirmed via bisection it wasn't any one key -- flow2-ai's own
+# working profile hit the identical bug once tested the same way, under
+# snakemake 9.16.3; flow2-ai itself runs 9.27.1, which doesn't). Fixed for
+# real by upgrading isln01's venv to snakemake 9.27.2 (no internet there --
+# installed offline from wheels built locally and rsynced over). Delegates
+# the submit command to submit.py regardless, same pattern as
+# ../flow2-ai/submit.py, since inlining it is needlessly fragile either way.
+executor: cluster-generic
+cluster-generic-submit-cmd: python profiles/isys/submit.py
+
+restart-times: 0
+max-jobs-per-second: 10
+max-status-checks-per-second: 1
+local-cores: 1
+latency-wait: 60
+# Caps how many lmp_pmf_replica_free_bb_window jobs this invocation keeps
+# in the queue at once -- is-parallel has 10 nodes/800 cores total (shared
+# with other users); 20 jobs x 40 cores/job = 800 cores would claim the
+# WHOLE partition outright. 10 keeps this a considerate, not maximal,
+# share while still giving real throughput (confirmed live 2026-12-15:
+# 400/800 cores already in use by other jobs).
+jobs: 10
+keep-going: True
+rerun-incomplete: True
+printshellcmds: True
+scheduler: greedy
+
+jobscript: profiles/isys/slurm-jobscript.sh
+
+cluster-generic-cancel-cmd: scancel
+cluster-generic-cancel-nargs: 50
+cluster-generic-status-cmd: profiles/isys/status-scontrol.sh
+
+use-envmodules: False
+
+default-resources:
+  - partition=is-parallel
+  - nodes=1
+  - ompthreads=1
+  - time="24:00:00"
+
+set-resources:
+  # ~3.75h/window extrapolated from pmf_longdwell's own observed throughput
+  # on this SAME partition/module set (21.42M steps in ~67h at omp 40 on a
+  # near-identical box -> ~89 steps/s -> replica_free_bb's 1.2M steps/window
+  # (600k equilibration + 600k production, config.yaml's
+  # pmf_replica_free_equilibration_steps/pmf_replica_free_production_steps)
+  # -> ~3.75h. 24h leaves a >6x margin for a slower/contended node.
+  lmp_pmf_replica_free_bb_window:
+    partition: is-parallel
+    nodes: 1
+    ompthreads: 40
+    time: "24:00:00"

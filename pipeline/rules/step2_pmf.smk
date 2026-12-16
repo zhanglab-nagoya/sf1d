@@ -457,7 +457,15 @@ rule lmp_pmf_replica_window:
         species="ST|MMA",
         window=r"\d+",
     shell:
+        # _common_setup.lmp.template's `read_data`/`include merged_coeffs.lmp`
+        # are bare filenames, correct only when CWD == the species directory
+        # (true for lmp_pmf_scan/lmp_pmf_scan_longdwell's flat layout, but
+        # this rule's per-window subdirectory is two levels below that) --
+        # symlink both real files in locally rather than touch the shared
+        # template, which flat stages still rely on being bare.
         'cd "$(dirname {input.lmp})" && '
+        'ln -sf "../../$(basename {input.data})" "$(basename {input.data})" && '
+        'ln -sf "../../$(basename {input.coeffs})" "$(basename {input.coeffs})" && '
         'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
         '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
 
@@ -613,7 +621,11 @@ rule lmp_pmf_replica_orientfree_window:
         species="ST|MMA",
         window=r"\d+",
     shell:
+        # see lmp_pmf_replica_window's shell comment -- same bare-filename
+        # fix, needed for the same reason.
         'cd "$(dirname {input.lmp})" && '
+        'ln -sf "../../$(basename {input.data})" "$(basename {input.data})" && '
+        'ln -sf "../../$(basename {input.coeffs})" "$(basename {input.coeffs})" && '
         'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
         '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
 
@@ -798,7 +810,11 @@ rule lmp_pmf_replica_free_window:
         species="ST|MMA",
         window=r"\d+",
     shell:
+        # see lmp_pmf_replica_window's shell comment -- same bare-filename
+        # fix, needed for the same reason.
         'cd "$(dirname {input.lmp})" && '
+        'ln -sf "../../$(basename {input.data})" "$(basename {input.data})" && '
+        'ln -sf "../../$(basename {input.coeffs})" "$(basename {input.coeffs})" && '
         'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
         '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
 
@@ -960,7 +976,14 @@ rule lmp_pmf_replica_free_bb_window:
         species="ST|MMA",
         window=r"\d+",
     shell:
+        # see lmp_pmf_replica_window's shell comment -- same bare-filename
+        # fix, needed for the same reason. Confirmed live 2026-12-16: every
+        # ST window of this rule failed with "Cannot open file relaxed.data"
+        # before this fix (LAMMPS' CWD was the per-window dir, two levels
+        # below where relaxed.data/merged_coeffs.lmp actually live).
         'cd "$(dirname {input.lmp})" && '
+        'ln -sf "../../$(basename {input.data})" "$(basename {input.data})" && '
+        'ln -sf "../../$(basename {input.coeffs})" "$(basename {input.coeffs})" && '
         'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
         '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
 
@@ -1115,7 +1138,11 @@ rule lmp_pmf_scan_jarzynski:
         species="ST|MMA",
         replicate=r"\d+",
     shell:
+        # see lmp_pmf_replica_window's shell comment -- same bare-filename
+        # fix, needed for the same reason.
         'cd "$(dirname {input.lmp})" && '
+        'ln -sf "../../$(basename {input.data})" "$(basename {input.data})" && '
+        'ln -sf "../../$(basename {input.coeffs})" "$(basename {input.coeffs})" && '
         'LMP_BIN="$(command -v lmp_mpi || command -v lmp || command -v lmp_rccs)" && '
         '"$LMP_BIN" -sf omp -pk omp {params.omp_threads} -in "$(basename {input.lmp})"'
 
